@@ -19,9 +19,13 @@ export function validateReleaseRef(ref) {
     }
 }
 
-export function latestStableRelease(releases) {
+export function latestStableRelease(releases, requiredTag) {
+    if (requiredTag !== undefined && !isStableReleaseTag(requiredTag)) throw new Error('Invalid required stable release tag');
     const stable = releases.filter(r => !r.draft && !r.prerelease
         && isStableReleaseTag(r.tag));
+    if (requiredTag !== undefined && !stable.some(r => r.tag === requiredTag && r.draft === false && r.prerelease === false)) {
+        throw new Error(`Required stable release is not published: ${requiredTag}`);
+    }
     if (stable.some(r => !Number.isFinite(Date.parse(r.publishedAt)))) throw new Error('Missing stable publication date');
     stable.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
     if (stable.length > 1 && Date.parse(stable[0].publishedAt) === Date.parse(stable[1].publishedAt)) {
