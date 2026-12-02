@@ -317,9 +317,19 @@ export function getLastEpgUpdate(sourceType, sourceId) {
 }
 
 export async function* getEpgXmlForChannels(channelIds, mapLogo = logo => logo) {
-    // channelIds is a Set or Array of strings (xml_id)
     if (!channelIds || channelIds.size === 0) return;
 
+    // File backpressure can pause the cursor while other requests write to the guide.
+    const exportDb = openSqliteConnection(EPG_DB_PATH, { readonly: true });
+    try {
+        yield* generateEpgXml(exportDb, channelIds, mapLogo);
+    } finally {
+        exportDb.close();
+    }
+}
+
+function* generateEpgXml(exportDb, channelIds, mapLogo) {
+    // channelIds is a Set or Array of strings (xml_id)
     const ids = Array.from(channelIds);
     const BATCH_SIZE = 900; // Stay below the bind-parameter limit of supported SQLite builds.
 
@@ -331,7 +341,7 @@ export async function* getEpgXmlForChannels(channelIds, mapLogo = logo => logo) 
     for (let i = 0; i < ids.length; i += BATCH_SIZE) {
         const batch = ids.slice(i, i + BATCH_SIZE);
         const placeholders = Array(batch.length).fill('?').join(',');
-        const channels = db.prepare(`
+        const channels = exportDb.prepare(`
             SELECT id, name, logo, source_type, source_id
             FROM epg_channels
             WHERE id IN (${placeholders})
@@ -354,7 +364,7 @@ export async function* getEpgXmlForChannels(channelIds, mapLogo = logo => logo) 
         const placeholders = Array(batch.length).fill('?').join(',');
 
         // Format timestamps in SQLite and iterate rows without buffering the full schedule.
-        const stmt = db.prepare(`
+        const stmt = exportDb.prepare(`
             SELECT
                 strftime('%Y%m%d%H%M%S +0000', start, 'unixepoch') as xmltv_start,
                 strftime('%Y%m%d%H%M%S +0000', stop, 'unixepoch') as xmltv_stop,

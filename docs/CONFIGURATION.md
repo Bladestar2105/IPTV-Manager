@@ -47,8 +47,9 @@ This applies to Docker/Compose/Portainer, bare-metal/systemd, Proxmox and manual
 SQLite retains file-backed sort/import temporary storage independent of broken
 `/tmp` or `/var/tmp` paths. An explicit `SQLITE_TMPDIR` overrides the default;
 its parent must be writable by the runtime user. Startup stops before opening
-SQLite if the directory cannot be used. Do not include `sqlite-tmp` in backups
-or source/build archives.
+SQLite if the directory cannot be used. XMLTV downloads also use this directory
+to prepare response files, which occupy disk space until their downloads finish.
+Do not include `sqlite-tmp` in backups or source/build archives.
 
 Every SQLite connection in the process is opened through
 `src/database/sqliteConnection.js` so the lock behavior is identical in the

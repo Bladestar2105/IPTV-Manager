@@ -151,6 +151,29 @@ describe('staged EPG import', () => {
     expect(exported).not.toContain('<title>Expired</title>');
   });
 
+  it('allows EPG writes while an XMLTV reader is paused and releases the reader after cancellation', async () => {
+    const { getEpgXmlForChannels } = await import('../src/services/epgService.js');
+    const now = Math.floor(Date.now() / 1000);
+    epgDb.prepare('INSERT INTO epg_channels (id, name, source_type, source_id) VALUES (?, ?, ?, ?)')
+      .run('export-channel', 'Export channel', SOURCE_TYPE, SOURCE_ID);
+    const insert = epgDb.prepare('INSERT INTO epg_programs (channel_id, source_type, source_id, start, stop, title) VALUES (?, ?, ?, ?, ?, ?)');
+    const title = 'Café & 東京 '.repeat(8192);
+    insert.run('export-channel', SOURCE_TYPE, SOURCE_ID, now, now + 30, title);
+    insert.run('export-channel', SOURCE_TYPE, SOURCE_ID, now + 30, now + 60, 'Next programme');
+
+    const guide = getEpgXmlForChannels(new Set(['export-channel']));
+    try {
+      const { value, done } = await guide.next();
+      expect(done).toBe(false);
+      expect(value).toContain('Café &amp; 東京');
+      expect(insert.run('export-channel', SOURCE_TYPE, SOURCE_ID, now + 60, now + 90, 'New programme').changes).toBe(1);
+    } finally {
+      await guide.return();
+    }
+
+    expect(epgDb.pragma('wal_checkpoint(TRUNCATE)')[0].busy).toBe(0);
+  });
+
   it('replaces the data of a source on a successful import', async () => {
     seedExisting();
     fetchSafe.mockResolvedValue({

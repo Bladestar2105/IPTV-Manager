@@ -1,5 +1,4 @@
 import { createChannelIconUrl, createClientResourceUrl, createEpgIconUrl, rewriteClientMetadata } from '../services/clientResourceService.js';
-import zlib from 'zlib';
 import db, { openDbConnection } from '../database/db.js';
 import { getXtreamUser } from '../services/authService.js';
 import { getEpgXmlForChannels } from '../services/epgService.js';
@@ -22,6 +21,7 @@ import {
 export * from './xtreamControllerUtils.js';
 export { playerApi } from './xtreamPlayerApiController.js';
 import { normalizeInlineClearKey } from '../utils/clientClearKey.js';
+import { sendXmltvResponse } from './xtreamXmltvResponse.js';
 
 function clientLicenseKey(req, user, value, channelId, providerId, baseUrl) {
   if (typeof value !== 'string' || !value.trim() || /[\r\n\u0000]/.test(value)) return '';
@@ -247,30 +247,20 @@ export const xmltv = async (req, res) => {
         if (r.epg_id) allowedIds.add(r.epg_id);
     }
 
-    const useGzip = wantsGzipResponse(req);
-    let output = res;
-
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    if (useGzip) {
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      output = zlib.createGzip();
-      output.pipe(res);
-    }
-
-    output.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n');
-
-    // Use the generator to stream content
-    for await (const chunk of getEpgXmlForChannels(allowedIds, (_logo, channel) => createEpgIconUrl(req, user, channel, { requireMappedChannel: true }))) {
-        output.write(chunk);
-    }
-
-    output.end('</tv>');
+    const chunks = getEpgXmlForChannels(
+      allowedIds,
+      (_logo, channel) => createEpgIconUrl(req, user, channel, { requireMappedChannel: true })
+    );
+    await sendXmltvResponse(req, res, chunks, wantsGzipResponse(req));
 
   } catch (e) {
+    if (res.destroyed) return;
     console.error('xmltv error:', e.message);
-    if (!res.headersSent) res.status(500);
-    res.end('<?xml version="1.0" encoding="UTF-8"?><tv></tv>');
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    res.status(500).type('application/xml').end('<?xml version="1.0" encoding="UTF-8"?><tv></tv>');
   }
 };
 

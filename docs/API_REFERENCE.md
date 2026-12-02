@@ -792,6 +792,7 @@ assignment.
 - `GET /player_api.php?action=get_epg_batch&stream_ids=<ids>&date=<YYYY-MM-DD>`
 - `GET /get.php`
 - `GET /xmltv.php`
+- `HEAD /xmltv.php`
 - `GET /api/player/playlist`
 - `GET /api/player/channels.json`
 
@@ -842,9 +843,22 @@ Invalid and duplicate IDs are ignored. For the requested UTC date, all linked
 programs are returned by default. An explicit positive `limit` limits programs
 per channel to the client's requested count, without a server-side maximum.
 
-`xmltv.php` supports streaming HTTP gzip compression when the client sends
-`Accept-Encoding: gzip`. Custom clients can also request the IPTV-Manager
-extension `xmltv.php?gzip=1`; this is not an Xtream-specific parameter.
+`xmltv.php` returns the XMLTV guide for the authenticated account or share.
+Send `Accept-Encoding: gzip` or use the Manager extension `?gzip=1` to request
+gzip. Manager generates the requested representation in a temporary file before
+sending headers, so large guides may take time to prepare. The `SQLITE_TMPDIR`
+directory needs enough space for each concurrent export.
+
+- `Content-Length` gives the exact number of response body bytes, including
+  gzip encoding when used. Use it for progress measured in bytes transferred.
+- `X-EPG-Uncompressed-Length` gives the exact number of UTF-8 XML bytes after
+  decoding. Use it when the HTTP client automatically decompresses the body.
+  Allowed cross-origin browser clients can read this header.
+
+`HEAD /xmltv.php` prepares the current guide and returns the same size headers
+for the requested encoding without a body. Use the headers from the actual
+download for progress because the guide is generated separately for every
+request and its contents can change between requests.
 
 `get.php` expands each series into one playlist entry per episode
 (`<Series Name> SXX EXX`) like a native Xtream panel, using episodes cached by

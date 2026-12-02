@@ -1,6 +1,14 @@
 import { decryptClientGrant } from '../helpers/clientResourceGrant.js';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Writable } from 'stream';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { get, request } from 'node:http';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import cors from 'cors';
 import zlib from 'zlib';
 
 const { mockDb } = vi.hoisted(() => ({
@@ -8,6 +16,13 @@ const { mockDb } = vi.hoisted(() => ({
     prepare: vi.fn(),
   },
 }));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal();
+  return { ...fs, open: vi.fn(fs.open) };
+});
+
+vi.mock('../../src/controllers/xtreamXmltvResponse.js', { spy: true });
 
 vi.mock('../../src/database/db.js', () => ({
   default: mockDb,
@@ -56,13 +71,36 @@ vi.mock('../../src/config/constants.js', () => ({
 
 import { getXtreamUser } from '../../src/services/authService.js';
 import { getEpgXmlForChannels } from '../../src/services/epgService.js';
-import { getPlaylist, playerApi, xmltv } from '../../src/controllers/xtreamController.js';
+import { getPlaylist, playerApi } from '../../src/controllers/xtreamController.js';
+import { sendXmltvResponse } from '../../src/controllers/xtreamXmltvResponse.js';
+import xtreamRoutes from '../../src/routes/xtream.js';
 
 describe('xtreamController share compatibility', () => {
   let req, res;
+  let server, downloadDir;
+
+  beforeAll(async () => {
+    downloadDir = mkdtempSync(join(tmpdir(), 'xmltv-http-test-'));
+    const app = express();
+    app.use(cors({ origin: true, credentials: true, exposedHeaders: ['X-Existing'] }));
+    app.use(xtreamRoutes);
+    await new Promise(resolve => {
+      server = app.listen(0, '127.0.0.1', resolve);
+    });
+  });
+
+  afterAll(async () => {
+    await new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+    rmSync(downloadDir, { recursive: true, force: true });
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('SQLITE_TMPDIR', downloadDir);
+    vi.stubEnv('TMPDIR', join(downloadDir, 'unavailable'));
     req = {
       query: {},
       params: {},
@@ -79,6 +117,37 @@ describe('xtreamController share compatibility', () => {
       sendStatus: vi.fn(),
     };
   });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function xmltvUrl(query = '') {
+    return `http://127.0.0.1:${server.address().port}/xmltv.php${query}`;
+  }
+
+  function downloadXmltv(query, options = {}) {
+    return new Promise((resolve, reject) => {
+      request(xmltvUrl(query), options, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.once('error', reject);
+        response.once('end', () => resolve({
+          status: response.statusCode,
+          headers: response.headers,
+          body: Buffer.concat(chunks)
+        }));
+      }).once('error', reject).end();
+    });
+  }
+
+  async function expectClosedExport(type = 'fulfilled') {
+    const handle = await open.mock.results.at(-1).value;
+    await vi.waitFor(() => {
+      expect(sendXmltvResponse.mock.settledResults.at(-1)?.type).toBe(type);
+    });
+    expect(handle.fd).toBe(-1);
+  }
 
   it('serves share M3U via token-auth URLs with metadata-friendly header', async () => {
     req.query = { token: 'share-token', type: 'm3u_plus' };
@@ -185,7 +254,6 @@ describe('xtreamController share compatibility', () => {
   });
 
   it('serves XMLTV for shares and limits it to share channels', async () => {
-    req.query = { token: 'share-token' };
     getXtreamUser.mockResolvedValue({
       id: 1,
       is_share_guest: true,
@@ -202,12 +270,12 @@ describe('xtreamController share compatibility', () => {
       yield '<channel id="news.epg"></channel>\n';
     });
 
-    await xmltv(req, res);
+    const response = await downloadXmltv('?token=share-token');
 
     expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('uc.id IN (?,?)'));
     expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('FROM authorized_user_channels uc'));
-    const xml = res.write.mock.calls.map(call => call[0]).join('');
-    expect(xml).toContain('<channel id="news.epg">');
+    expect(response.status).toBe(200);
+    expect(response.body.toString('utf8')).toContain('<channel id="news.epg">');
   });
 
   it.each([
@@ -223,14 +291,13 @@ describe('xtreamController share compatibility', () => {
       const channel = { id: 'duplicate.epg', logo, source_type: type, source_id: id };
       yield mapLogo(logo, channel);
     });
-    await xmltv(req, res);
-    const value = res.write.mock.calls[1][0];
+    const response = await downloadXmltv();
+    const value = response.body.toString('utf8').match(/<tv>\n(.*)<\/tv>/)[1];
     expect(await decryptClientGrant(value)).toMatchObject({ epgChannelId: 'duplicate.epg', epgSourceType: type, epgSourceId: id, kind: 'image', requireMappedChannel: true });
     expect(await decryptClientGrant(value)).not.toHaveProperty('url');
   });
 
-  it('serves XMLTV as streamed gzip when explicitly requested', async () => {
-    req.query = { token: 'share-token', gzip: '1' };
+  function stubXmltvGenerator(generate) {
     getXtreamUser.mockResolvedValue({
       id: 1,
       is_share_guest: true,
@@ -242,28 +309,169 @@ describe('xtreamController share compatibility', () => {
     mockDb.prepare.mockReturnValue({
       iterate: vi.fn().mockReturnValue([{ epg_id: 'news.epg' }])
     });
+    getEpgXmlForChannels.mockImplementation(generate);
+  }
 
-    getEpgXmlForChannels.mockImplementation(async function* () {
-      yield '<channel id="news.epg"></channel>\n';
+  const channelXml = '<channel id="news.epg"><display-name>Café &amp; 東京</display-name></channel>\n';
+  const xmltvBody = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n${channelXml}</tv>`);
+
+  it.each([
+    ['identity', '', {}],
+    ['identity', '', { 'Accept-Encoding': 'gzip;q=0' }],
+    ['identity', '', { 'Accept-Encoding': 'identity;q=1, gzip;q=0.5' }],
+    ['identity', '', { 'Accept-Encoding': 'x-gzip' }],
+    ['gzip', '?gzip=1', {}],
+    ['gzip', '?gzip=1', { 'Accept-Encoding': 'gzip;q=0' }],
+    ['gzip', '', { 'Accept-Encoding': 'gzip' }],
+  ])('reports exact XMLTV sizes with %s encoding (%s %j)', async (encoding, query, headers) => {
+    stubXmltvGenerator(async function* () {
+      yield channelXml;
     });
 
-    const chunks = [];
-    res = new Writable({
-      write(chunk, encoding, callback) {
-        chunks.push(Buffer.from(chunk));
-        callback();
+    const response = await downloadXmltv(query, { headers: { ...headers, Origin: 'https://reader.example' } });
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toBe('application/xml; charset=utf-8');
+    expect(response.headers['content-length']).toBe(String(response.body.length));
+    expect(response.headers['x-epg-uncompressed-length']).toBe(String(xmltvBody.length));
+    expect(response.headers['content-encoding']).toBe(encoding === 'gzip' ? 'gzip' : undefined);
+    expect(response.headers.vary.split(/,\s*/)).toEqual(expect.arrayContaining(['Origin', 'Accept-Encoding']));
+    expect(response.headers['access-control-expose-headers'].split(/,\s*/)).toEqual(
+      expect.arrayContaining(['X-Existing', 'X-EPG-Uncompressed-Length'])
+    );
+    expect(encoding === 'gzip' ? zlib.gunzipSync(response.body) : response.body).toEqual(xmltvBody);
+    await expectClosedExport();
+  });
+
+  it('reports the gzip representation size for HEAD without sending XMLTV bytes', async () => {
+    stubXmltvGenerator(async function* () {
+      yield channelXml;
+    });
+
+    const head = await downloadXmltv('?gzip=1', { method: 'HEAD' });
+    await expectClosedExport();
+    const download = await downloadXmltv('?gzip=1');
+
+    expect(head.status).toBe(200);
+    expect(head.headers['content-encoding']).toBe('gzip');
+    expect(head.headers['content-length']).toBe(String(download.body.length));
+    expect(head.headers['x-epg-uncompressed-length']).toBe(String(xmltvBody.length));
+    expect(head.body.length).toBe(0);
+    await expectClosedExport();
+  });
+
+  it.each([[null, 401], [{ id: 1, is_share_guest: true, share_end: 1 }, 403]])(
+    'rejects unauthorized XMLTV downloads (%s)',
+    async (user, status) => {
+      getXtreamUser.mockResolvedValue(user);
+      const response = await downloadXmltv('?gzip=1');
+      expect(response.status).toBe(status);
+      expect(response.headers['x-epg-uncompressed-length']).toBeUndefined();
+      expect(getEpgXmlForChannels).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns an XML error and removes the partial file if XMLTV generation fails', async () => {
+    stubXmltvGenerator(async function* () {
+      yield channelXml;
+      throw new Error('test generation failure');
+    });
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await downloadXmltv('?gzip=1');
+      expect(response.status).toBe(500);
+      expect(response.headers['content-encoding']).toBeUndefined();
+      expect(response.headers['x-epg-uncompressed-length']).toBeUndefined();
+      expect(response.body.toString('utf8')).toBe('<?xml version="1.0" encoding="UTF-8"?><tv></tv>');
+      await vi.waitFor(() => expect(readdirSync(downloadDir)).toEqual([]));
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
+  it('closes the generator and removes the partial file after a client disconnects during preparation', async () => {
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const generatorClosed = Promise.withResolvers();
+    const responseClosed = Promise.withResolvers();
+    stubXmltvGenerator(async function* () {
+      try {
+        started.resolve();
+        await resume.promise;
+        yield channelXml;
+        throw new Error('XMLTV generation continued after disconnect');
+      } finally {
+        generatorClosed.resolve();
       }
     });
-    res.setHeader = vi.fn();
-    res.status = vi.fn().mockReturnThis();
-    res.end = Writable.prototype.end.bind(res);
 
-    await xmltv(req, res);
-    await new Promise(resolve => res.on('finish', resolve));
+    server.once('request', (_request, response) => response.once('close', responseClosed.resolve));
+    const client = get(xmltvUrl());
+    client.on('error', () => {});
+    await started.promise;
+    try {
+      expect(readdirSync(downloadDir)).toEqual([]);
+      client.destroy();
+      await responseClosed.promise;
+    } finally {
+      client.destroy();
+      resume.resolve();
+      await generatorClosed.promise;
+    }
+    await expectClosedExport('rejected');
+  });
 
-    expect(res.setHeader).toHaveBeenCalledWith('Content-Encoding', 'gzip');
-    expect(res.setHeader).toHaveBeenCalledWith('Vary', 'Accept-Encoding');
-    const xml = zlib.gunzipSync(Buffer.concat(chunks)).toString('utf8');
-    expect(xml).toContain('<channel id="news.epg">');
+  it('removes the prepared file after a client disconnects during download', async () => {
+    const chunk = 'x'.repeat(65536);
+    stubXmltvGenerator(async function* () {
+      for (let i = 0; i < 128; i++) yield chunk;
+    });
+
+    const responseClosed = Promise.withResolvers();
+    server.once('request', (_request, response) => {
+      response.once('close', () => responseClosed.resolve(response.writableFinished));
+    });
+    const length = await new Promise((resolve, reject) => {
+      get(xmltvUrl(), response => {
+        response.once('error', reject);
+        response.once('data', () => {
+          response.destroy();
+          resolve(Number(response.headers['content-length']));
+        });
+      }).once('error', reject);
+    });
+
+    expect(length).toBeGreaterThan(8 * 1024 * 1024);
+    expect(await responseClosed.promise).toBe(false);
+    await expectClosedExport('rejected');
+  });
+
+  it.each(['SIGTERM', 'SIGKILL'])('leaves no staged XMLTV payload after worker %s', async signal => {
+    const worker = spawn(process.execPath, ['--input-type=module', '-e', `
+      import express from 'express';
+      import { get } from 'node:http';
+      import { sendXmltvResponse } from ${JSON.stringify(new URL('../../src/controllers/xtreamXmltvResponse.js', import.meta.url).href)};
+
+      const app = express();
+      async function* guide() {
+        yield '<channel id="sample"/>'.repeat(4096);
+        process.send('generating');
+        await new Promise(() => {});
+      }
+
+      app.get('/xmltv.php', (req, res) => sendXmltvResponse(req, res, guide(), false));
+      const server = app.listen(0, '127.0.0.1', () => {
+        get(\`http://127.0.0.1:\${server.address().port}/xmltv.php\`);
+      });
+    `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+
+    const exited = once(worker, 'exit');
+    try {
+      const [event] = await Promise.race([once(worker, 'message', { signal: AbortSignal.timeout(3000) }), exited]);
+      expect(event).toBe('generating');
+    } finally {
+      worker.kill(signal);
+      await exited;
+      expect(readdirSync(downloadDir)).toEqual([]);
+    }
   });
 });
