@@ -98,7 +98,7 @@ export const wantsGzipResponse = (req) => {
   if (queryFlagEnabled(req.query.gzip) || queryFlagEnabled(req.query.gz)) return true;
   const format = String(getFirstQueryValue(req.query.format || req.query.output) || '').trim().toLowerCase();
   if (format === 'gz' || format === 'gzip') return true;
-  return /\bgzip\b/i.test(String(req.headers?.['accept-encoding'] || ''));
+  return req.acceptsEncodings('gzip', 'identity') === 'gzip';
 };
 
 export const cppEndpoint = (req, res) => {

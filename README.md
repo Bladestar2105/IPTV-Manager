@@ -314,7 +314,9 @@ The full route inventory is maintained in `docs/API_REFERENCE.md`.
 - `GET /series/:user/:pass/:id.ext`: Series Stream
 - VOD track metadata: append `tracks=true`; VOD audio selection uses
   `audio_track=<index>`; VOD subtitles use `subtitle_track=<index>&subtitle_format=vtt`.
-- `GET /xmltv.php`: XMLTV EPG, gzip-compressed when requested with `Accept-Encoding: gzip`
+- `GET /xmltv.php`: XMLTV EPG with exact transfer and decoded byte counts.
+  Request gzip with `Accept-Encoding: gzip` or `?gzip=1`. See
+  [XMLTV response headers](docs/API_REFERENCE.md#xtream-and-player-compatibility).
 
 ### Share + Companion App Integration
 - Share companion integration guide (Xtream/M3U/EPG): `docs/SHARE_COMPANION_INTEGRATION.md`

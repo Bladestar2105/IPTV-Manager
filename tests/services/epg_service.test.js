@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
 
+const { exportPrepare } = vi.hoisted(() => ({ exportPrepare: vi.fn() }));
+
 // Mock the databases before importing the service
 vi.mock('../../src/database/epgDb.js', () => ({
     default: {
@@ -15,13 +17,13 @@ vi.mock('../../src/database/db.js', () => ({
 }));
 
 vi.mock('better-sqlite3', () => ({
-    default: vi.fn(function MockDatabase() {
+    default: vi.fn(function MockDatabase(_path, options) {
         return {
             pragma: vi.fn(),
             // The EPG import creates per-source staging tables, so the double
             // needs DDL support as well.
             exec: vi.fn(),
-            prepare: vi.fn(() => ({
+            prepare: options?.readonly ? exportPrepare : vi.fn(() => ({
                 run: vi.fn(() => ({ changes: 0 })),
                 // Covers both the COUNT probes and the claimed_seq the import
                 // asks the database to issue.
@@ -177,7 +179,7 @@ describe('epgService - paged batch response', () => {
 
 describe('epgService XMLTV client icon mapping', () => {
     it('maps and XML-escapes exported logos while retaining the default export behavior', async () => {
-        db.prepare.mockImplementation(sql => sql.includes('FROM epg_channels')
+        exportPrepare.mockImplementation(sql => sql.includes('FROM epg_channels')
             ? { all: () => [{ id: 'channel', name: 'Name', logo: 'https://provider.test/logo.png' }] }
             : { iterate: function* () {} });
         const collect = async mapper => {
@@ -203,7 +205,7 @@ describe('epgService XMLTV client icon mapping', () => {
                 INSERT INTO epg_channels VALUES ('duplicate', 'Custom', 'icons/custom.png', 'custom', 3);
                 INSERT INTO epg_channels VALUES ('duplicate', 'Provider', 'icons/provider.png', 'provider', 9);
             `);
-            db.prepare.mockImplementation(sql => sourceDb.prepare(sql));
+            exportPrepare.mockImplementation(sql => sourceDb.prepare(sql));
             const selected = [];
             for await (const chunk of getEpgXmlForChannels(new Set(['duplicate']), (logo, row) => {
                 selected.push({ logo, type: row.source_type, sourceId: row.source_id });
