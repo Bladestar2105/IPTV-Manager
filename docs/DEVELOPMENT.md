@@ -138,6 +138,25 @@ with Docker's documented
 [`imagetools create --prefer-index=false`](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
 option.
 
+Alias publication requires the triggering stable release to be present in the
+published release inventory. The helper retries inventory retrieval five times,
+10 seconds apart, then fails without changing the alias if it cannot validate
+that release. Logs include the stable release tags, publication dates and final
+selection. Before publishing, it resolves the selected Git tag to a commit and
+checks the versioned image's OCI revision label. It copies the verified manifest
+by digest and verifies that both the source tag and `Stable-Latest` still resolve
+to that digest afterward. A failed verification requires investigation before a
+retry; external registry writers must be paused during publication.
+
+To repair the alias for an already published release, run **Docker & Release**
+manually on `main` and provide its exact stable tag in `stable_tag`. This uses the
+current helper from `main`, requires that release to be published and final, and
+still selects the latest stable by publication time. It only updates
+`Stable-Latest`: it does not rebuild images, recreate releases, change versioned
+image tags, or run retention. The normal validation, build and release jobs are
+skipped for this manual operation. Check the logged selected tag, commit and
+verified digest before treating the repair as successful.
+
 Use the manual **Container release retention** workflow with `mode: dry-run`
 first. Download its `container-retention-plan` artifact and inspect the published
 release tags/commits, chosen image digests, retained IDs and deletion IDs. No
@@ -183,7 +202,7 @@ transaction across tag creation and version deletion. A failure can leave a
 partially applied cleanup; rerun a dry-run before retrying.
 
 Run the planner's fixtures with
-`npm exec vitest run tests/container_release_retention.test.js`.
+`npm exec vitest run tests/container_release_retention.test.js tests/stable_alias_publication.test.js`.
 
 - API route inventory: `docs/API_REFERENCE.md`.
 - Runtime environment and Docker configuration: `docs/CONFIGURATION.md`.
