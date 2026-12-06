@@ -492,13 +492,20 @@ can no longer be reconstructed once it has been truncated or lost.
 
 ## Docker Notes
 
-The Docker image builds on Node.js 24 Alpine and uses `/data` for mutable
+The Docker image builds on Node.js 24 with Alpine 3.24 and uses `/data` for mutable
 runtime files and `/app` for application code and dependencies. The entrypoint
 may recursively fix ownership of `/data` for older root-owned volumes, but it
 must not recursively chown `/app` because `/app/node_modules` can be large and
 make startup slow. GeoIP updates are persisted under `/data/geoip` by symlinking
 `/app/node_modules/geoip-lite/data` there at container start, so updated MaxMind
 data survives container recreation.
+
+The Alpine minor version is fixed to retain the tested bubblewrap 0.12 sandbox
+dependency. Bubblewrap 0.13 uses `mount_setattr`, which the current container
+seccomp policy rejects without additional privileges. Base-image upgrades must
+pass the real container sandbox preflight before publication; do not bypass that
+check or grant extra container privileges to make an untested upgrade pass.
+Node.js 24 patch updates remain available within the selected Alpine line.
 
 Keep runtime files out of Git and Docker build context:
 
