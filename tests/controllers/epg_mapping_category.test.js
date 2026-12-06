@@ -159,6 +159,21 @@ describe('EPG Mapping Category Mode', () => {
     });
 
     describe('autoMapping', () => {
+        it('repairs a stale mapping only inside the normal user category', async () => {
+            db.exec(`UPDATE provider_channels SET epg_channel_id='test_epg_id_1' WHERE id=1;
+                INSERT INTO epg_channel_mappings(provider_channel_id,epg_channel_id)
+                VALUES(1,'test_epg_id_1'),(2,'outside-category');`);
+            const now = Math.floor(Date.now() / 1000);
+            epgDb.prepare(`INSERT INTO epg_programs(channel_id,source_type,source_id,start,stop,title)
+                VALUES('TEST_EPG_ID_1','provider',1,?,?,'Current programme')`).run(now - 60, now + 3600);
+            const req = { body: { category_id: 1 }, user: { id: 2, is_admin: false, username: 'user' }, ip: '127.0.0.1' };
+            const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+            await epgController.autoMapping(req, res);
+            expect(db.prepare('SELECT provider_channel_id,epg_channel_id FROM epg_channel_mappings ORDER BY provider_channel_id').all())
+                .toEqual([{ provider_channel_id: 1, epg_channel_id: 'TEST_EPG_ID_1' }, { provider_channel_id: 2, epg_channel_id: 'outside-category' }]);
+            expect(res.json).toHaveBeenCalledWith({ success: true, matched: 1 });
+        });
+
         it('should allow non-admin to auto-map by category', async () => {
             // Channel 1 matches EPG Channel 1 by name
             const req = { body: { category_id: 1 }, user: { id: 2, is_admin: false, username: 'user' }, ip: '127.0.0.1' };

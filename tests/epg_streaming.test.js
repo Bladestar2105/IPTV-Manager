@@ -50,6 +50,21 @@ describe('EPG Streaming Optimization', () => {
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
+  it('distinguishes populated guide IDs from catalog-only and expired entries for mapping', async () => {
+    epgDb.exec(`INSERT INTO epg_channels(id,name,source_type,source_id) VALUES
+      ('current','Current','custom',1),('current','Current API','provider',2),
+      ('empty','Empty','provider',2),('expired','Expired','custom',1);`);
+    const now = Math.floor(Date.now() / 1000);
+    const insert = epgDb.prepare(`INSERT INTO epg_programs(channel_id,source_type,source_id,start,stop,title)
+      VALUES(?,?,?,?,?,?)`);
+    insert.run('current', 'custom', 1, now - 60, now + 3600, 'Now');
+    insert.run('expired', 'custom', 1, now - 7200, now - 3600, 'Past');
+    const channels = await loadAllEpgChannels({ includeProgrammeAvailability: true });
+    expect(channels.filter(channel => channel.id === 'current').map(channel => channel.has_programmes)).toEqual([1, 1]);
+    expect(channels.filter(channel => channel.id !== 'current').map(channel => channel.has_programmes)).toEqual([0, 0]);
+    expect((await loadAllEpgChannels()).every(channel => !Object.hasOwn(channel, 'has_programmes'))).toBe(true);
+  });
+
   it('should correctly parse pretty-printed channels from EPG stream', async () => {
     const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <tv generator-info-name="TestGenerator">

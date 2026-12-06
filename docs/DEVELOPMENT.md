@@ -117,6 +117,28 @@ before `npm install`.
 
 ## Maintainer Documentation
 
+### EPG identity refresh regressions
+
+EPG source downloads update `epg.db`; they do not overwrite mappings in
+`db.sqlite`. Promotion keeps referenced legacy XMLTV IDs usable across unique
+case/name identity changes by copying incoming metadata and programmes under the
+selected ID in the same EPG transaction. Candidates come only from the original
+incoming catalog, before generated aliases and retained provider API history are
+added. Only currently referenced IDs are copied, and an ID already served by
+another source is left there. This can duplicate programme rows for legacy IDs;
+repeated downloads must not accumulate additional aliases or multiply rows.
+
+Automatic mapping performs conservative repairs of missing selected IDs within
+the requested authorized scope. Fuzzy matching remains for unmapped channels.
+Existing valid IDs and differing manual choices are preserved. Tests cover case
+collisions, programme-empty placeholders, authorization changes, manual edits
+during a worker run, consecutive ID rotations, provider archive retention and
+failed/superseded promotion:
+
+```bash
+npm exec vitest run tests/channel_matcher_id_identity.test.js tests/epg_mapping_repair.test.js tests/epg_import_identity.test.js tests/controllers/epg_mapping_category.test.js tests/controllers/epg_mapping_race.test.js tests/epg/provider_xmltv_archive_retention.test.js
+```
+
 ### Releases and GHCR retention
 
 The Docker workflow accepts `v*` and `Stable-YY.MM.DD[-hotfix.N]` tags.

@@ -280,11 +280,53 @@ function dropStagingTables(database, stage) {
     }
 }
 
+function preserveReferencedEpgIds(database, stage, sourceType, sourceId, referencedIds, now) {
+    if (referencedIds.length === 0) return;
+
+    // Index only the downloaded catalog, before aliases or retained API history enter staging.
+    const incoming = database.prepare(`SELECT c.id, c.name,
+        EXISTS (SELECT 1 FROM ${stage.programs} p
+            WHERE p.channel_id = c.id AND p.source_type = c.source_type AND p.source_id = c.source_id
+                AND p.stop > ? AND p.stop > p.start) AS has_programs
+        FROM ${stage.channels} c`).all(now);
+    const incomingIds = new Set(incoming.map(channel => channel.id));
+    const byCase = new Map();
+    const byName = new Map();
+    const addUnique = (index, key, channel) => index.set(key, index.has(key) ? null : channel);
+    for (const channel of incoming) {
+        addUnique(byCase, channel.id.toLowerCase(), channel);
+        if (channel.name) addUnique(byName, channel.name, channel);
+    }
+    const previous = new Map(database.prepare(`SELECT id, name FROM epg_channels
+        WHERE source_type = ? AND source_id = ? AND id IN (SELECT value FROM json_each(?))`)
+        .all(sourceType, sourceId, JSON.stringify(referencedIds)).map(channel => [channel.id, channel.name]));
+    const servedElsewhere = database.prepare(`SELECT 1 FROM epg_programs
+        WHERE channel_id = ? AND (source_type != ? OR source_id != ?)
+            AND stop > ? AND stop > start LIMIT 1`);
+    const copyChannel = database.prepare(`INSERT INTO ${stage.channels}
+        (id, name, logo, source_type, source_id, updated_at)
+        SELECT ?, name, logo, source_type, source_id, updated_at FROM ${stage.channels}
+        WHERE id = ? AND source_type = ? AND source_id = ?`);
+    const copyPrograms = database.prepare(`INSERT OR IGNORE INTO ${stage.programs}
+        (channel_id, source_type, source_id, start, stop, title, desc, lang)
+        SELECT ?, source_type, source_id, start, stop, title, desc, lang FROM ${stage.programs}
+        WHERE channel_id = ? AND source_type = ? AND source_id = ?`);
+    for (const id of referencedIds) {
+        if (incomingIds.has(id)) continue;
+        const folded = id.toLowerCase();
+        // A spelling collision must not be rescued by a coincidentally matching name.
+        const replacement = byCase.has(folded) ? byCase.get(folded) : byName.get(previous.get(id));
+        if (!replacement?.has_programs || servedElsewhere.get(id, sourceType, sourceId, now)) continue;
+        copyChannel.run(id, replacement.id, sourceType, sourceId);
+        copyPrograms.run(id, replacement.id, sourceType, sourceId);
+    }
+}
+
 /**
  * Replace the live rows of one source with the staged import, in one
  * transaction. Until this runs, the previous EPG data stays queryable.
  */
-function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retentionCutoff, now) {
+function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retentionCutoff, now, referencedIds, providerIds) {
     const count = sql => Number(database.prepare(sql).get()?.c) || 0;
     return immediateTransaction(database, () => {
         // Per-run staging tables keep two overlapping imports from dropping each
@@ -316,9 +358,10 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
             throw new Error('EPG feed delivered no channels or programmes; keeping the previous data');
         }
 
+        preserveReferencedEpgIds(database, stage, sourceType, sourceId, referencedIds, now);
+
         if (sourceType === 'provider') {
             // API history may use a current manual EPG ID absent from the provider's XMLTV feed.
-            const currentIds = getProviderEpgChannels(sourceId).map(channel => channel.epg_channel_id);
             database.prepare(`INSERT OR IGNORE INTO ${stage.channels}
                 (id, name, logo, source_type, source_id, updated_at)
                 SELECT c.id, c.name, c.logo, c.source_type, c.source_id, c.updated_at
@@ -328,7 +371,7 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
                     AND EXISTS (SELECT 1 FROM epg_programs p
                         WHERE p.channel_id = c.id AND p.source_type = c.source_type AND p.source_id = c.source_id
                             AND p.stop <= ? AND p.stop >= ? AND p.stop > p.start)`)
-                .run(sourceType, sourceId, JSON.stringify(currentIds), now, retentionCutoff);
+                .run(sourceType, sourceId, JSON.stringify(providerIds), now, retentionCutoff);
         }
 
         // Completed history survives rolling feeds; current/future rows still follow the latest snapshot.
@@ -685,7 +728,16 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
             WHERE channel_id NOT IN (SELECT id FROM ${stage.channels})
         `).run();
 
-        const imported = promoteStagedEpg(importDb, stage, sourceType, sourceId, runSeq, retentionCutoff, now);
+        // Read the main DB before taking the EPG write lock; promotion never changes selected IDs.
+        const referencedIds = mainDb.prepare(`
+            SELECT epg_channel_id FROM epg_channel_mappings WHERE epg_channel_id != ''
+            UNION
+            SELECT epg_channel_id FROM provider_channels WHERE stream_type = 'live' AND epg_channel_id != ''
+        `).all().map(row => row.epg_channel_id).filter(id => typeof id === 'string' && id !== '');
+        const providerIds = sourceType === 'provider'
+            ? getProviderEpgChannels(sourceId).map(channel => channel.epg_channel_id) : [];
+        const imported = promoteStagedEpg(importDb, stage, sourceType, sourceId, runSeq, retentionCutoff, now,
+            referencedIds, providerIds);
         if (imported.superseded) {
             console.info(`⏭️ EPG import for ${sourceType} ${sourceId} superseded by a newer run; older snapshot discarded`);
             if (sourceType === 'custom') {

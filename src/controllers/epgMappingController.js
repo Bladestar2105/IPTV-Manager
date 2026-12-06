@@ -83,7 +83,7 @@ export const manualMapping = async (req, res) => {
 
     db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'epg_mapped', `User ${req.user.username} manually mapped EPG channel ${epg_channel_id} to provider channel ${provider_channel_id}`, Math.floor(Date.now() / 1000));
 
-    clearChannelsCache(req.user.id);
+    clearChannelsCache();
     res.json({success: true});
   } catch (e) {
     res.status(500).json({error: e.message});
@@ -104,7 +104,7 @@ export const deleteMapping = async (req, res) => {
     }
     db.prepare('DELETE FROM epg_channel_mappings WHERE provider_channel_id = ?').run(id);
 
-    clearChannelsCache(req.user.id);
+    clearChannelsCache();
     res.json({success: true});
   } catch (e) {
     res.status(500).json({error: e.message});
@@ -180,7 +180,7 @@ export const resetMapping = async (req, res) => {
 
     db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'epg_mapping_reset', `User ${req.user.username} reset EPG mappings`, Math.floor(Date.now() / 1000));
 
-    clearChannelsCache(req.user.id);
+    clearChannelsCache();
     res.json({success: true});
   } catch (e) {
     console.error('Reset mapping error:', e);
@@ -188,14 +188,20 @@ export const resetMapping = async (req, res) => {
   }
 };
 
-const selectAutoMappingChannels = ({ provider_id, category_id, only_used, all_providers }, user) => {
+const selectAutoMappingChannels = ({ provider_id, category_id, only_used, all_providers }, user, channelIds) => {
   let query = `
-    SELECT pc.id, pc.name, pc.epg_channel_id, pc.epg_channel_id as epg_id
+    SELECT pc.id, pc.name, pc.epg_channel_id, pc.epg_channel_id as epg_id,
+           map.id AS mapping_id, map.epg_channel_id AS mapped_epg_id
     FROM provider_channels pc
     LEFT JOIN epg_channel_mappings map ON map.provider_channel_id = pc.id
-    WHERE map.id IS NULL
+    WHERE pc.stream_type = 'live'
   `;
   const params = [];
+
+  if (channelIds) {
+    query += ' AND pc.id IN (SELECT value FROM json_each(?))';
+    params.push(JSON.stringify(channelIds));
+  }
 
   if (all_providers) {
     if (only_used) query += ' AND pc.id IN (SELECT provider_channel_id FROM authorized_user_channels)';
@@ -256,7 +262,7 @@ const runAutoMapping = async ({ body, user, ip, onProgress }) => {
 
   if (channels.length === 0) {
     onProgress?.(100);
-    return {success: true, matched: 0, message: 'No unmapped channels found'};
+    return {success: true, matched: 0, message: 'No channels found'};
   }
 
   const worker = new Worker(path.join(process.cwd(), 'src', 'workers', 'epgWorker.js'), {
@@ -287,15 +293,28 @@ const runAutoMapping = async ({ body, user, ip, onProgress }) => {
   let matched = 0;
 
   if (updates && updates.length > 0) {
+    const snapshots = new Map(channels.map(channel => [channel.id, channel]));
     const insert = db.prepare(`
       INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id)
       VALUES (?, ?)
       ON CONFLICT(provider_channel_id) DO NOTHING
     `);
+    const repair = db.prepare(`UPDATE epg_channel_mappings SET epg_channel_id = ?
+      WHERE id = ? AND provider_channel_id = ? AND epg_channel_id IS ?`);
 
     immediateTransaction(db, () => {
+      const current = new Map(selectAutoMappingChannels(
+        { provider_id, category_id, only_used, all_providers }, user,
+        updates.map(update => update.pid).filter(id => snapshots.has(id))
+      ).map(channel => [channel.id, channel]));
       for (const u of updates) {
-        matched += insert.run(u.pid, u.eid).changes;
+        const before = snapshots.get(u.pid);
+        const latest = current.get(u.pid);
+        if (!before || !latest || ['mapping_id', 'mapped_epg_id', 'epg_channel_id', 'name']
+          .some(field => before[field] !== latest[field])) continue;
+        matched += before.mapping_id == null
+          ? insert.run(u.pid, u.eid).changes
+          : repair.run(u.eid, before.mapping_id, u.pid, before.mapped_epg_id).changes;
       }
     })();
   }
@@ -304,7 +323,7 @@ const runAutoMapping = async ({ body, user, ip, onProgress }) => {
   if (matched > 0) {
     const action = all_providers ? 'epg_auto_mapped_all' : 'epg_auto_mapped';
     db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(ip, action, `User ${user.username} auto-mapped ${matched} EPG channels`, Math.floor(Date.now() / 1000));
-    clearChannelsCache(all_providers ? undefined : user.id);
+    clearChannelsCache();
   }
 
   onProgress?.(100);

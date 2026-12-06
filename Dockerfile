@@ -1,4 +1,5 @@
-FROM node:24-alpine
+# Keep the tested bubblewrap generation; a newer Alpine line needs sandbox-policy validation.
+FROM node:24-alpine3.24
 
 WORKDIR /app
 

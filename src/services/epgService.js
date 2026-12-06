@@ -135,10 +135,12 @@ export function deleteEpgSourceData(sourceId, sourceType) {
     db.prepare('DELETE FROM epg_channels WHERE source_type = ? AND source_id = ?').run(sourceType, sourceId);
 }
 
-export async function loadAllEpgChannels({ includeSourceId = false } = {}) {
+export async function loadAllEpgChannels({ includeSourceId = false, includeProgrammeAvailability = false } = {}) {
     // Return all channels including source info
     const channels = db.prepare(`
-        SELECT id, name, logo, source_type${includeSourceId ? ', source_id' : ''}
+        SELECT id, name, logo, source_type${includeSourceId ? ', source_id' : ''}${includeProgrammeAvailability ? `,
+            EXISTS (SELECT 1 FROM epg_programs p WHERE p.channel_id = epg_channels.id
+                AND p.stop > ${Math.floor(Date.now() / 1000)} AND p.stop > p.start) AS has_programmes` : ''}
         FROM epg_channels
         ORDER BY name ASC
     `).all();
