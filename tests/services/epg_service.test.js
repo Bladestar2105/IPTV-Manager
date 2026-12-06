@@ -155,7 +155,7 @@ describe('epgService - getLastEpgUpdate', () => {
             body: stream
         });
         mainDb.prepare.mockImplementation(sql => sql.includes('AS archive_days')
-            ? { get: () => ({ archive_days: 14 }) } : { run: vi.fn() });
+            ? { get: () => ({ archive_days: 14 }) } : { run: vi.fn(), all: () => [] });
 
         await importEpgFromUrl('https://mock.url/self-signed.xml', 'custom', 3);
 

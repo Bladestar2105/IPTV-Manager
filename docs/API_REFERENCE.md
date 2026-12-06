@@ -422,6 +422,17 @@ a server restart.
 Admins may pass `all_providers: true` to auto-map or reset EPG mappings across
 all providers.
 
+Auto-mapping keeps existing valid selections, including temporarily programme-empty
+IDs. A missing selected ID can be repaired when exactly one programme-backed ID
+differs only in case. An exact full channel-name replacement is also allowed when
+the selection was the provider's native ID; differing manual choices are preserved.
+Case or name ambiguity is left for manual selection. New mappings prefer IDs with
+current/future programmes when available; catalog-only provider API fallback remains
+available for channels without a populated guide match. Full-catalog exact ID
+spelling and ambiguity are preserved during that preference. `matched` counts changes actually saved.
+Category/provider authorization and concurrent manual corrections are rechecked
+before saving results. Shared mapping changes invalidate all channel-list caches.
+
 Provider-scoped mapping reads require provider ownership and the
 `provider_access` permission. Provider catalog reads used by a user's own list
 editor do not require that setting.
@@ -433,7 +444,12 @@ category-mapping edits.
 
 XMLTV imports replace existing guide data only after the `tv` root closes and
 no channel or retained programme is left unfinished. Truncated downloads and
-import errors retain the previous guide. Catalog synchronization uses the safe HTTP transport with
+import errors retain the previous guide. When a source changes an ID, imports
+preserve referenced legacy IDs if the incoming replacement is uniquely identified
+by case or the same former source channel name and has current/future programmes.
+Incoming IDs remain available too. Selected IDs and retained catch-up history stay
+usable without rewriting manual mappings; ambiguous replacements are not guessed.
+Catalog synchronization uses the safe HTTP transport with
 response-header and body deadlines and a bounded response size.
 
 ## User Backups

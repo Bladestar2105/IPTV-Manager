@@ -13,7 +13,7 @@ const mainDb = new Database(':memory:');
 mainDb.exec(`
   CREATE TABLE providers (id INTEGER PRIMARY KEY, last_epg_attempt INTEGER);
   CREATE TABLE provider_channels (id INTEGER PRIMARY KEY, provider_id INTEGER, epg_channel_id TEXT,
-    name TEXT, logo TEXT, tv_archive INTEGER, tv_archive_duration INTEGER);
+    name TEXT, logo TEXT, tv_archive INTEGER, tv_archive_duration INTEGER, stream_type TEXT DEFAULT 'live');
   CREATE TABLE epg_channel_mappings (provider_channel_id INTEGER PRIMARY KEY, epg_channel_id TEXT);
 `);
 const dataDir = mkdtempSync(join(tmpdir(), 'iptv-xmltv-archive-'));
@@ -47,7 +47,7 @@ describe('provider XMLTV promotion retains currently mapped API history', () => 
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
     mainDb.exec(`DELETE FROM epg_channel_mappings; DELETE FROM provider_channels; DELETE FROM providers;
       INSERT INTO providers VALUES (1, 0);
-      INSERT INTO provider_channels VALUES (11, 1, 'native-news', 'News', '', 1, 14);
+      INSERT INTO provider_channels VALUES (11, 1, 'native-news', 'News', '', 1, 14, 'live');
       INSERT INTO epg_channel_mappings VALUES (11, 'manual-news');`);
     epgDb.exec('DELETE FROM epg_programs; DELETE FROM epg_channels; DELETE FROM epg_import_state;');
   });
