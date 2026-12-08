@@ -371,6 +371,30 @@ function initClearableInput(inputId) {
   });
 }
 
+function retryTranslations() {
+  return new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = `i18n.js?retry=${Date.now()}`;
+    const finish = () => {
+      clearTimeout(timeout);
+      script.remove();
+      resolve(Boolean(window.availableLanguages));
+    };
+    const timeout = setTimeout(finish, 5000);
+    script.onload = finish;
+    script.onerror = finish;
+    document.head.appendChild(script);
+  });
+}
+
+function showTranslationStartupError() {
+  const alert = document.createElement('div');
+  alert.className = 'alert alert-danger m-3';
+  alert.setAttribute('role', 'alert');
+  alert.textContent = 'Could not load translations. Reload the page to try again.';
+  document.body.prepend(alert);
+}
+
 // i18n: Seite übersetzen
 function translatePage() {
   // Texte übersetzen
@@ -407,7 +431,7 @@ function translatePage() {
 }
 
 // Language Switcher
-document.addEventListener('DOMContentLoaded', () => {
+function initLanguageSelector() {
   const langSelector = document.getElementById('language-selector');
   if (langSelector) {
     const flag = document.getElementById('language-flag');
@@ -431,7 +455,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   }
-});
+}
 
 function updateStatsCounters(type, value) {
     const el = document.getElementById(`stats-${type}`);
@@ -3144,7 +3168,16 @@ function populateCountryDropdown(selectId) {
     });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  if (!window.availableLanguages) {
+    if (!await retryTranslations()) {
+      showTranslationStartupError();
+      return;
+    }
+    if (typeof registerAiTranslations === 'function') registerAiTranslations();
+  }
+  initLanguageSelector();
+
   // Populate country dropdowns
   populateCountryDropdown('user-allowed-countries');
   populateCountryDropdown('edit-user-allowed-countries');
@@ -3973,6 +4006,12 @@ async function loadSecurity() {
     if (clientLogs.length === 0) {
         clientLogBody.innerHTML = `<tr><td colspan="4" class="text-center text-muted">${t('noLogs')}</td></tr>`;
     } else {
+        const levelIcons = {
+            error: 'x-circle-fill',
+            warn: 'exclamation-triangle-fill',
+            info: 'info-circle-fill',
+            debug: 'bug-fill'
+        };
         clientLogs.forEach(log => {
             const tr = document.createElement('tr');
             tr.className = log.level === 'error' ? 'table-danger' : '';
@@ -3981,7 +4020,12 @@ async function loadSecurity() {
             tdDate.textContent = new Date(log.timestamp * 1000).toLocaleString();
 
             const tdLevel = document.createElement('td');
-            tdLevel.textContent = log.level;
+            tdLevel.className = 'text-nowrap';
+            const icon = document.createElement('i');
+            const iconName = Object.hasOwn(levelIcons, log.level) ? levelIcons[log.level] : 'journal-text';
+            icon.className = `bi bi-${iconName} me-1`;
+            icon.setAttribute('aria-hidden', 'true');
+            tdLevel.append(icon, document.createTextNode(log.level ?? ''));
 
             const tdMessage = document.createElement('td');
             tdMessage.textContent = log.message;

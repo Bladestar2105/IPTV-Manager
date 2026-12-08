@@ -494,13 +494,14 @@ not disable TLS certificate validation globally or for stream proxy requests.
 
 ## Logging
 
-Every line carries the emitting process id (`[<timestamp>] [w<pid>] ...`). The
-cluster interleaves the output of one primary and one worker per CPU in a single
-stream, so without it two adjacent lines cannot be attributed to a run or to two
-workers competing for the same lock. SQLite failures additionally carry the
-error code (`database is locked [SQLITE_BUSY]`), because the same message is
-produced by a writer that waited out its busy timeout and by a deferred
-transaction whose read snapshot went stale.
+Application console lines use `[<timestamp>] [w<pid>] <icon> <level> <message>`.
+Each icon is paired with a level label (`LOG`, `INFO`, `WARN`, `ERROR`, or
+`DEBUG`) in plain UTF-8. The process ID identifies the worker or primary
+process when their output is interleaved. HTTP access logs use their own
+request format. SQLite failures additionally carry the error code
+(`database is locked [SQLITE_BUSY]`), because the same message is produced by a
+writer that waited out its busy timeout and by a deferred transaction whose
+read snapshot went stale.
 
 The Compose file configures `json-file` log rotation (`max-size: 20m`,
 `max-file: 5`). Without it Docker keeps one unbounded file, and a past incident

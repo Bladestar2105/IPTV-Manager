@@ -1,5 +1,5 @@
 /* Shared with the existing language selector; no separate language state. */
-(() => {
+function registerAiTranslations() {
   const rows = {
     title: ['AI assistant', 'KI-Assistent', 'Assistant IA', 'Βοηθός AI'],
     intro: ['Experimental, optional help for your IPTV library. Changes require your confirmation.', 'Experimentelle, optionale Hilfe für deinen IPTV-Bestand. Änderungen benötigen deine Bestätigung.', 'Aide expérimentale et facultative pour votre bibliothèque IPTV. Les modifications exigent votre confirmation.', 'Πειραματική, προαιρετική βοήθεια για τη βιβλιοθήκη IPTV. Οι αλλαγές απαιτούν επιβεβαίωση.'],
@@ -203,4 +203,6 @@
   for (const [key, values] of Object.entries(rows)) {
     ['en', 'de', 'fr', 'el'].forEach((lang, index) => { translations[lang][`ai_${key}`] = values[index]; });
   }
-})();
+}
+
+if (typeof translations !== 'undefined') registerAiTranslations();

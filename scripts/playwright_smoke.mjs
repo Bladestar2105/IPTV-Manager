@@ -159,9 +159,36 @@ async function run() {
       throw new Error('Missing #toast-container in UI');
     }
 
+    const startupErrors = [];
+    const captureStartupError = error => startupErrors.push(error.message);
+    page.on('pageerror', captureStartupError);
+    await page.evaluate(() => localStorage.setItem('language', 'de'));
+    await page.route('**/i18n.js', route => route.abort(), {times: 1});
     await login(page, baseUrl, userUsername, userPassword);
+    page.off('pageerror', captureStartupError);
+    if (startupErrors.length) throw new Error(`Translation retry caused browser errors: ${startupErrors.join(', ')}`);
+    if (await page.locator('html').getAttribute('lang') !== 'de' ||
+        await page.evaluate(() => t('ai_title')) !== 'KI-Assistent') {
+      throw new Error('Translation retry must restore the saved locale and AI translations');
+    }
+
+    const offlineTranslationsPage = await browser.newPage();
+    try {
+      const offlineErrors = [];
+      offlineTranslationsPage.on('pageerror', error => offlineErrors.push(error.message));
+      await offlineTranslationsPage.route('**/i18n.js', route => route.abort());
+      let stalledRetry = false;
+      await offlineTranslationsPage.route('**/i18n.js?retry=*', () => { stalledRetry = true; });
+      await offlineTranslationsPage.goto(baseUrl, {waitUntil: 'domcontentloaded'});
+      await assertVisible(offlineTranslationsPage.getByRole('alert').filter({hasText: 'Could not load translations'}),
+        'The Web UI must explain when a retry for translations stalls');
+      if (!stalledRetry) throw new Error('The translation retry was not requested');
+      if (offlineErrors.length) throw new Error(`Missing translations caused browser errors: ${offlineErrors.join(', ')}`);
+    } finally {
+      await offlineTranslationsPage.close();
+    }
+
     const languageSelector = page.locator('#language-selector');
-    await languageSelector.selectOption('de');
     await page.waitForFunction(() => {
       const flag = document.getElementById('language-flag');
       return flag?.getAttribute('src') === 'flags/de.svg' && flag.complete && flag.naturalWidth > 0;
@@ -313,8 +340,21 @@ async function run() {
     await adminPage.unroute('**/api/mapping/auto');
     await adminPage.unroute('**/api/mapping/jobs/reload-proof');
     db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('geoip_license_key', 'playwright-private-license');
+    const clientLogIcons = {
+      error: 'x-circle-fill', warn: 'exclamation-triangle-fill', info: 'info-circle-fill',
+      debug: 'bug-fill', legacy: 'journal-text'
+    };
+    for (const level of Object.keys(clientLogIcons)) {
+      db.prepare('INSERT INTO client_logs (level, message, timestamp) VALUES (?, ?, ?)')
+        .run(level, `Playwright client log ${level}`, Math.floor(Date.now() / 1000));
+    }
     await adminPage.locator('#nav-security').click();
     await adminPage.waitForFunction(() => document.getElementById('setting-geoip-license-key').value === 'playwright-private-license');
+    for (const [level, icon] of Object.entries(clientLogIcons)) {
+      const row = adminPage.locator('#client-logs-tbody tr').filter({hasText: `Playwright client log ${level}`});
+      const cell = row.getByRole('cell', {name: level, exact: true});
+      await assertVisible(cell.locator(`.bi-${icon}[aria-hidden="true"]`), `Missing icon for client log level ${level}`);
+    }
     let releaseSettings, settingsStarted;
     const heldSettings = new Promise(resolve => { releaseSettings = resolve; });
     const startedSettings = new Promise(resolve => { settingsStarted = resolve; });
