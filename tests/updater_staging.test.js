@@ -44,6 +44,7 @@ function fixture() {
   stub('runuser', 'shift 3; exec "$@"');
   stub('node', '[ "$1" != -p ] || echo 24');
   stub('chown', 'exit 0');
+  stub('apt-get', 'echo "apt-get $*" >> "$TEST_LOG"; [ "$1" != install ] || [ "$FAIL_FFMPEG" != 1 ] || exit 23');
   stub('hostname', 'echo 127.0.0.1');
   stub('systemctl', 'echo "systemctl $*" >> "$TEST_LOG"; if [ "$1" = start ]; then [ "$FAIL_START" != always ] || exit 25; if [ "$FAIL_START" = 1 ]; then count=$(cat "$TEST_LOG.start" 2>/dev/null || echo 0); echo $((count+1)) > "$TEST_LOG.start"; [ "$count" != 0 ] || exit 25; fi; fi');
   stub('npm', 'if [ "$1" = -v ]; then echo 11; exit; fi; echo "npm $* in $PWD" >> "$TEST_LOG"; rm -rf node_modules; mkdir node_modules; cp package-lock.json node_modules/build; [ "$FAIL_CI" != 1 ] || exit 24; if [ -n "$TEST_NEXT_COMMIT" ]; then git --git-dir "$TEST_REMOTE" update-ref refs/heads/main "$TEST_NEXT_COMMIT"; fi');
@@ -75,11 +76,21 @@ test('stages dependencies before stopping, then deploys precisely that commit ev
   expect(h.git(h.install, 'rev-parse', 'HEAD')).toBe(h.target);
   expect(fs.readFileSync(path.join(h.install, 'node_modules/build'), 'utf8')).toBe('2.0.0');
   const commands = h.commands();
+  expect(commands).toContain('apt-get install -y ffmpeg');
+  expect(commands.indexOf('apt-get install -y ffmpeg')).toBeLessThan(commands.indexOf('npm ci'));
   expect(commands).toContain(`in ${h.install}/.update.`);
   expect(commands.indexOf('npm ci')).toBeLessThan(commands.indexOf('systemctl stop'));
   expect(fs.readFileSync(path.join(h.install, '.env'), 'utf8')).toBe('AI_CODEX_ENABLED=false\n');
   expect(fs.readFileSync(path.join(h.install, 'db.sqlite'), 'utf8')).toBe('existing data');
   expect(fs.readdirSync(h.install).filter(name => name.startsWith('.update.'))).toEqual([]);
+});
+
+test('a failed FFmpeg update leaves the original installation running', () => {
+  const h = fixture();
+  const result = h.run({ FAIL_FFMPEG: '1' });
+  expect(result.status, result.stderr).toBe(23);
+  expect(h.git(h.install, 'rev-parse', 'HEAD')).toBe(h.old);
+  expect(h.commands()).not.toContain('systemctl stop');
 });
 
 test('local tracked edits are preserved and rejected before the service stops', () => {

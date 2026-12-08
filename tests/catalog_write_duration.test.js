@@ -4,7 +4,6 @@ import Database from 'better-sqlite3';
 const memDb = new Database(':memory:');
 vi.mock('../src/database/db.js', () => ({ default: memDb, initDb: vi.fn(), openDbConnection: () => memDb }));
 vi.mock('../src/utils/network.js', async importOriginal => ({ ...(await importOriginal()), fetchSafe: vi.fn() }));
-vi.mock('@iptv/xtream-api', () => ({ Xtream: class {} }));
 
 const { reportCatalogWriteDuration } = await import('../src/services/syncService.js');
 

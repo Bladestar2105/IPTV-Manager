@@ -11,10 +11,10 @@ import { importEpgFromUrl } from './epgImportService.js';
 
 export { importEpgFromUrl };
 
-async function withEpgUpdateLock(type, id, update) {
+export async function withEpgUpdateLock(type, id, operation) {
     const lock = acquireLock(`epg:${type}:${id}`, 'epg');
     if (!lock) throw Object.assign(new Error('EPG update is already running or the database is busy'), {code: 'EPG_UPDATE_LOCKED'});
-    try { return await update(); }
+    try { return await operation(); }
     finally { lock.release(); }
 }
 
@@ -38,7 +38,7 @@ export async function updateProviderEpg(providerId, skipPrune = false, { schedul
 
         // Explicitly check if EPG syncing is enabled for this provider
         if (!provider.epg_enabled) {
-            console.debug(`⚠️ Skipping EPG update for disabled provider ${providerId}`);
+            console.debug(`Skipping EPG update for disabled provider ${providerId}`);
             return;
         }
 
@@ -109,9 +109,9 @@ async function importChannelsFromProvider(providerId) {
         // Invalidate EPG logos cache after importing channels
         invalidateEpgLogosCache();
 
-        console.info(`✅ Imported ${channels.length} channels from provider ${providerId} into EPG DB`);
+        console.info(`Imported ${channels.length} channels from provider ${providerId} into EPG DB`);
     } catch (e) {
-        console.error(`❌ Failed to import channels from provider ${providerId}:`, formatDbError(e));
+        console.error(`Failed to import channels from provider ${providerId}:`, formatDbError(e));
         throw e;
     } finally {
         importDb.close();
@@ -127,7 +127,7 @@ async function importChannelsFromProvider(providerId) {
 export function pruneOldEpgData(days = 7) {
     const cutoff = Math.floor(Date.now() / 1000) - getEpgRetentionDays(days) * 86400;
     const removed = deleteInBatches(db, 'epg_programs', 'stop < ?', [cutoff]);
-    if (removed > 0) console.info(`🧹 Pruned ${removed} old EPG programs`);
+    if (removed > 0) console.info(`Pruned ${removed} old EPG programs`);
 }
 
 export function deleteEpgSourceData(sourceId, sourceType) {
@@ -442,7 +442,7 @@ function escapeXml(unsafe) {
 }
 
 export function clearEpgData() {
-    console.info("🧹 Clearing EPG programs and channels from database...");
+    console.info("Clearing EPG programs and channels from database...");
 
     // Explicitly begin transaction to ensure consistency
     const transaction = db.transaction(() => {
@@ -460,5 +460,5 @@ export function clearEpgData() {
     // Invalidate EPG logos cache after clearing data
     invalidateEpgLogosCache();
 
-    console.info("✅ EPG data cleared successfully.");
+    console.info("EPG data cleared successfully.");
 }

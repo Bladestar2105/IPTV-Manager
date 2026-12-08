@@ -57,10 +57,10 @@ async function main() {
     const existingAdmin = db.prepare('SELECT id FROM admin_users WHERE username = ?').get(adminUser);
     if (existingAdmin) {
         db.prepare('UPDATE admin_users SET password = ? WHERE id = ?').run(hashedPass, existingAdmin.id);
-        console.log('✅ Admin password updated to "admin1234"');
+        console.log('Admin password updated to "admin1234"');
     } else {
         db.prepare('INSERT INTO admin_users (username, password, is_active) VALUES (?, ?, 1)').run(adminUser, hashedPass);
-        console.log('✅ Admin user created with password "admin1234"');
+        console.log('Admin user created with password "admin1234"');
     }
 
     // 2. Insert Provider
@@ -77,9 +77,9 @@ async function main() {
             VALUES (?, ?, ?, ?, 1, 86400)
         `).run(provName, provUrl, provUser, encryptedProvPass);
         provider = { id: info.lastInsertRowid };
-        console.log(`✅ Provider "${provName}" created (ID: ${provider.id})`);
+        console.log(`Provider "${provName}" created (ID: ${provider.id})`);
     } else {
-        console.log(`ℹ️ Provider "${provName}" already exists (ID: ${provider.id})`);
+        console.log(`Provider "${provName}" already exists (ID: ${provider.id})`);
     }
 
     // 3. Insert Channels
@@ -100,7 +100,7 @@ async function main() {
         const ch = channels[i];
         insertChannel.run(provider.id, ch.stream_id, ch.name, i);
     }
-    console.log('✅ Channels inserted');
+    console.log('Channels inserted');
 
     // 4. Insert EPG Source
     const epgName = 'Germany 1';
@@ -113,23 +113,23 @@ async function main() {
             VALUES (?, ?, 1, 86400)
         `).run(epgName, epgUrl);
         source = { id: info.lastInsertRowid };
-        console.log(`✅ EPG Source "${epgName}" added (ID: ${source.id})`);
+        console.log(`EPG Source "${epgName}" added (ID: ${source.id})`);
     } else {
-        console.log(`ℹ️ EPG Source "${epgName}" already exists (ID: ${source.id})`);
+        console.log(`EPG Source "${epgName}" already exists (ID: ${source.id})`);
     }
 
     // 5. Fetch EPG XML
-    console.log(`⬇️ Fetching EPG XML from ${epgUrl}...`);
+    console.log(`Fetching EPG XML from ${epgUrl}...`);
     let xml = '';
 
     try {
         const res = await fetch(epgUrl);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         xml = await res.text();
-        console.log(`✅ EPG XML fetched (${xml.length} bytes)`);
+        console.log(`EPG XML fetched (${xml.length} bytes)`);
     } catch (e) {
-        console.warn(`⚠️ Failed to fetch real EPG: ${e.message}`);
-        console.warn('⚠️ Generating DUMMY EPG for demonstration...');
+        console.warn(`Failed to fetch real EPG: ${e.message}`);
+        console.warn('Generating DUMMY EPG for demonstration...');
 
         // Generate Dummy XML
         const now = new Date();
@@ -179,10 +179,10 @@ async function main() {
     try {
         const cacheFile = path.join(EPG_CACHE_DIR, `epg_${source.id}.xml`);
         fs.writeFileSync(cacheFile, xml);
-        console.log(`✅ EPG XML saved to ${cacheFile} (${xml.length} bytes)`);
+        console.log(`EPG XML saved to ${cacheFile} (${xml.length} bytes)`);
 
         // 6. Parse and Map
-        console.log('🔄 Mapping Channels...');
+        console.log('Mapping Channels...');
 
         const xmlChannelMap = new Map();
         const channelRegex = /<channel id="([^"]+)">([\s\S]*?)<\/channel>/g;
@@ -198,7 +198,7 @@ async function main() {
             }
         }
 
-        console.log(`ℹ️ Found ${xmlChannelMap.size} channels in XML`);
+        console.log(`Found ${xmlChannelMap.size} channels in XML`);
 
         const dbChannels = db.prepare('SELECT id, name FROM provider_channels WHERE provider_id = ?').all(provider.id);
         const updateEpgId = db.prepare('UPDATE provider_channels SET epg_channel_id = ? WHERE id = ?');
@@ -216,13 +216,13 @@ async function main() {
 
             if (epgId) {
                 updateEpgId.run(epgId, ch.id);
-                console.log(`  🔗 Mapped "${ch.name}" -> ${epgId}`);
+                console.log(`  Mapped "${ch.name}" -> ${epgId}`);
                 mappedCount++;
             } else {
-                console.log(`  ⚠️ Could not map "${ch.name}" (Target: ${target})`);
+                console.log(`  Could not map "${ch.name}" (Target: ${target})`);
             }
         }
-        console.log(`✅ Mapped ${mappedCount}/${dbChannels.length} channels`);
+        console.log(`Mapped ${mappedCount}/${dbChannels.length} channels`);
 
         // 7. Auto-add to user category
         const regUser = 'demo';
@@ -233,7 +233,7 @@ async function main() {
         if (!userRow) {
             const info = db.prepare('INSERT INTO users (username, password, is_active) VALUES (?, ?, 1)').run(regUser, encRegPass);
             userRow = { id: info.lastInsertRowid };
-            console.log(`✅ Created regular user "${regUser}" (ID: ${userRow.id})`);
+            console.log(`Created regular user "${regUser}" (ID: ${userRow.id})`);
         }
 
         // Now create a category for this user
@@ -242,7 +242,7 @@ async function main() {
         if (!userCat) {
             const info = db.prepare("INSERT INTO user_categories (user_id, name, sort_order, type) VALUES (?, ?, 0, 'live')").run(userRow.id, catName);
             userCat = { id: info.lastInsertRowid };
-            console.log(`✅ Created Category "${catName}" (ID: ${userCat.id})`);
+            console.log(`Created Category "${catName}" (ID: ${userCat.id})`);
         }
 
         // Add channels to this category
@@ -252,7 +252,7 @@ async function main() {
         for (let i=0; i<provChannels.length; i++) {
              insertUserChannel.run(userCat.id, provChannels[i].id, i);
         }
-        console.log(`✅ Added ${provChannels.length} channels to user category`);
+        console.log(`Added ${provChannels.length} channels to user category`);
 
         console.log('\nSETUP COMPLETE.');
         console.log(`User: ${regUser} / ${regPass}`);

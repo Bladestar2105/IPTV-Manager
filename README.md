@@ -143,14 +143,14 @@ sudo ./install.sh
 To update an existing automated installation, refresh the updater first, then run it:
 ```bash
 cd /opt/iptv-manager
-sudo curl -fsSL https://raw.githubusercontent.com/Bladestar2105/IPTV-Manager/main/scripts/update.sh -o scripts/update.sh
-sudo chmod +x scripts/update.sh
-sudo ./scripts/update.sh
+updater="$(mktemp)"
+curl -fsSL https://raw.githubusercontent.com/Bladestar2105/IPTV-Manager/main/scripts/update.sh -o "$updater" && sudo bash "$updater"
+rm -f -- "$updater"
 ```
 
 ### Manual Installation (Development)
 1.  Clone repo and enter it: `git clone https://github.com/Bladestar2105/IPTV-Manager.git && cd IPTV-Manager`
-2.  Install application dependencies: `npm ci`
+2.  Install [FFmpeg](https://ffmpeg.org/download.html) through your platform's package manager or a supported build. Keep it on `PATH` or set `FFMPEG_BIN`. Then run `npm ci`.
 3.  On Debian/Ubuntu, provision the ChatGPT runtime: `sudo bash scripts/install-ai-runtime.sh`
 4.  Configure: `cp .env.example .env` (edit as needed)
 5.  As the non-root application user, run `npm run check:ai-runtime`, then `npm start`.
@@ -158,6 +158,10 @@ sudo ./scripts/update.sh
 The automated installer and updater perform this provisioning and check for
 you, preserving explicit disable settings. A failed ChatGPT preflight is printed
 as a warning; API-key connections and the server remain usable.
+
+Docker gets FFmpeg updates when the image is rebuilt. The Debian/Ubuntu
+installer and updater use the system package repositories. For manual installs,
+update FFmpeg through the same source you used to install it.
 
 Runtime databases, secrets, uploads, and caches are stored under `DATA_DIR`.
 Local runs use the repository root by default; the Docker example uses

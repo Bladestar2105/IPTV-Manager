@@ -772,8 +772,8 @@ function escapeHtml(unsafe) {
       meta.className = 'small text-light opacity-50 mt-1';
       meta.style.fontSize = '0.75rem';
       var metaParts = [];
-      if (s.rating) metaParts.push('⭐ ' + s.rating);
-      if (s.duration) metaParts.push('⏱️ ' + s.duration + 'm');
+      if (s.rating) metaParts.push(t('catalogRating') + ' ' + s.rating);
+      if (s.duration) metaParts.push(t('duration') + ' ' + s.duration + ' min');
       if (s.genre) metaParts.push(s.genre);
       if (s.releaseDate) metaParts.push(s.releaseDate);
       if (metaParts.length > 0) {

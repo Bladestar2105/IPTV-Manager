@@ -1,8 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter, once } from 'events';
 import { PassThrough } from 'stream';
-import fs from 'fs';
-import path from 'path';
 import * as streamController from '../../src/controllers/streamController.js';
 import streamManager from '../../src/services/streamManager.js';
 import db from '../../src/database/db.js';
@@ -158,10 +156,12 @@ function mockFfmpegProbe(stderrText) {
   const child = new EventEmitter();
   child.stderr = new EventEmitter();
   child.kill = vi.fn();
-  spawn.mockReturnValueOnce(child);
-  process.nextTick(() => {
-    child.stderr.emit('data', Buffer.from(stderrText));
-    child.emit('close', 0);
+  spawn.mockImplementationOnce(() => {
+    process.nextTick(() => {
+      child.stderr.emit('data', Buffer.from(stderrText));
+      child.emit('close', 0);
+    });
+    return child;
   });
 }
 
@@ -673,11 +673,21 @@ describe('Stream Controller Performance (proxyLive)', () => {
     req.params.ext = 'ts';
     req.query.transcode = 'true';
     req.path = '/movie/user/pass/1.ts';
-    res.headersSent = false;
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+    spawn.mockImplementationOnce(() => {
+      process.nextTick(() => {
+        child.stdout.end();
+        child.emit('close', 0);
+      });
+      return child;
+    });
+    const response = Object.assign(new PassThrough().resume(), { setHeader: res.setHeader, sendStatus: res.sendStatus });
 
-    await streamController.proxyMovie(req, res);
+    await streamController.proxyMovie(req, response);
 
-    expect(ffmpeg).toHaveBeenCalledWith('http://upstream.com/movie/puser/ppass/remote1.mkv');
+    expect(fetch).toHaveBeenCalledWith('http://upstream.com/movie/puser/ppass/remote1.mkv', expect.any(Object));
+    expect(spawn.mock.calls[0][1]).toContainEqual(expect.stringMatching(/^http:\/\/vod\.invalid:80\//));
+    expect(res.sendStatus).not.toHaveBeenCalled();
   });
 
   it('uses the stored MKV extension when the public series suffix differs', async () => {
@@ -816,7 +826,7 @@ Input #0, matroska,webm, from 'movie.mkv':
     expect(streamManager.reserve).toHaveBeenCalledOnce();
     expect(streamManager.remove).toHaveBeenCalledOnce();
     expect(spawn).toHaveBeenCalled();
-    expect(spawn.mock.calls[0][1]).toContain('http://upstream.com/movie/puser/ppass/remote1.mkv');
+    expect(spawn.mock.calls[0][1]).toContainEqual(expect.stringMatching(/^http:\/\/vod\.invalid:80\//));
     expect(res.json).toHaveBeenCalledWith({
       audio: [
         { index: 1, language: 'deu', codec: 'ac3', label: 'deu - ac3' },
@@ -843,41 +853,40 @@ Input #0, matroska,webm, from 'movie.mkv':
     });
 
     const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
     child.kill = vi.fn();
     spawn.mockImplementationOnce(() => {
       process.nextTick(() => {
-        child.stdout.emit('data', Buffer.from('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n'));
+        child.stdout.end('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n');
         child.emit('close', 0);
       });
       return child;
     });
 
-    await streamController.proxyMovie(req, res);
+    const response = Object.assign(new PassThrough().resume(), { setHeader: res.setHeader, sendStatus: res.sendStatus });
+    const write = vi.spyOn(response, 'write');
+    const end = vi.spyOn(response, 'end');
+    await streamController.proxyMovie(req, response);
 
     expect(streamManager.reserve).toHaveBeenCalledOnce();
     expect(streamManager.remove).toHaveBeenCalledOnce();
     expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/vtt; charset=utf-8');
-    expect(spawn.mock.calls[0][1]).toContain('http://upstream.com/movie/puser/ppass/remote1.mkv');
+    expect(spawn.mock.calls[0][1]).toContainEqual(expect.stringMatching(/^http:\/\/vod\.invalid:80\//));
     expect(spawn).toHaveBeenCalledWith(
       expect.any(String),
       expect.arrayContaining(['-map', '0:3', '-f', 'webvtt', '-']),
       expect.any(Object)
     );
-    expect(res.write).toHaveBeenCalledWith(Buffer.from('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n'));
-    expect(res.end).toHaveBeenCalled();
+    expect(write).toHaveBeenCalledWith(Buffer.from('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n'));
+    expect(end).toHaveBeenCalled();
   });
 
   it('should map selected VOD audio and subtitle tracks through ffmpeg', () => {
-    const source = fs.readFileSync(path.join(process.cwd(), 'src/controllers/streamControllerHelpers.js'), 'utf8');
-
-    expect(source).toContain('function buildVodOutputOptions(req)');
-    expect(source).toContain('req.query.audio_track');
-    expect(source).toContain('req.query.subtitle_track');
-    expect(source).toContain("options.push('-map 0:' + audioTrack)");
-    expect(source).toContain("options.push('-map 0:' + subtitleTrack)");
-    expect(source).toContain("options.push('-c:s mov_text')");
+    expect(streamController.buildVodOutputOptions({ query: { audio_track: '2', subtitle_track: '3' } })).toEqual([
+      '-map', '0:v:0?', '-map', '0:2', '-map', '0:3',
+      '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov',
+    ]);
   });
   it.each(['proxyMovie', 'proxySeries'])('rewrites %s upstream manifests instead of streaming external resource URLs', async method => {
     req.params.episode_id = '1000000001';

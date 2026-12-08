@@ -123,10 +123,17 @@ export function isSafeUrl(urlStr) {
 export function safeLookup(hostname, options, callback) {
   dns.lookup(hostname, options, (err, address, family) => {
     if (err) return callback(err);
-    if (isUnsafeIP(address)) {
-      return callback(new Error(`DNS Lookup resolved to unsafe IP: ${address}`));
+    // Node's automatic family selection can try any returned DNS record.
+    const all = options?.all;
+    const records = all ? address : [{ address, family }];
+    if (!Array.isArray(records) || records.length === 0 || !records.every(record =>
+      (record?.family === 4 || record?.family === 6) &&
+      isIP(record.address) === record.family && !isUnsafeIP(record.address)
+    )) {
+      return callback(new Error('DNS Lookup resolved to unsafe IP'));
     }
-    callback(null, address, family);
+    if (all) return callback(null, address);
+    return callback(null, address, family);
   });
 }
 

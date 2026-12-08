@@ -13,14 +13,6 @@ const actor = { id: 9, is_admin: true, token_version: 0 };
 vi.mock('../src/database/db.js', () => ({ default: memDb, initDb: vi.fn(), openDbConnection: () => memDb }));
 vi.mock('../src/utils/network.js', async importOriginal => ({
   ...(await importOriginal()), fetchSafe }));
-vi.mock('@iptv/xtream-api', () => ({
-  Xtream: class {
-    getChannels() {
-      if (xtreamState.error) return Promise.reject(xtreamState.error);
-      return Promise.resolve((xtreamState.channels || []).map(channel => ({ ...channel })));
-    }
-  },
-}));
 vi.mock('../src/utils/crypto.js', () => ({ decrypt: value => value, encrypt: value => value }));
 const { parseM3uStream } = vi.hoisted(() => ({ parseM3uStream: vi.fn() }));
 vi.mock('../src/utils/playlistParser.js', () => ({ parseM3uStream }));

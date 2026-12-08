@@ -39,7 +39,7 @@ setInterval(() => {
 
   if (authCache.size > AUTH_CACHE_MAX_SIZE) {
     authCache.clear();
-    console.debug('🧹 Auth Cache cleared (limit reached)');
+    console.debug('Auth Cache cleared (limit reached)');
   } else {
     for (const [key, value] of authCache.entries()) {
       if (now > value.expiry) authCache.delete(key);
@@ -48,7 +48,7 @@ setInterval(() => {
 
   if (tokenCache.size > AUTH_CACHE_MAX_SIZE) {
     tokenCache.clear();
-    console.debug('🧹 Token Cache cleared (limit reached)');
+    console.debug('Token Cache cleared (limit reached)');
   } else {
     for (const [key, value] of tokenCache.entries()) {
       if (now > value.expiry) tokenCache.delete(key);
@@ -62,23 +62,22 @@ export async function authUser(username, password) {
     const p = (password || '').trim();
     if (!u || !p) return null;
 
-    // 1. Check Cache
-    const cacheKey = crypto.createHash('sha256').update(`${u}:${p}`).digest('hex');
-    if (authCache.has(cacheKey)) {
-      const cached = authCache.get(cacheKey);
-      const expires = expiryEpoch(cached.user.expiry_date);
-      if (Date.now() < cached.expiry && (!expires || expires > Date.now() / 1000)) {
-        return cached.user;
-      }
-      authCache.delete(cacheKey);
-    }
-
-    const user = db.prepare('SELECT * FROM users WHERE username = ? AND is_active = 1').get(u);
+    // Resolve the current account by name before using a cached comparison.
+    const selectActiveUser = db.prepare('SELECT * FROM users WHERE username = ? AND is_active = 1');
+    const user = selectActiveUser.get(u);
     const expires = expiryEpoch(user?.expiry_date);
     if (!user || (expires && expires <= Date.now() / 1000)) {
         await preventTimingAttack(p);
         return null;
     }
+
+    const cacheKey = crypto.createHash('sha256').update(JSON.stringify([u, p])).digest('hex');
+    const cached = authCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiry && cached.user.id === user.id &&
+        cached.user.token_version === user.token_version) {
+      return user;
+    }
+    authCache.delete(cacheKey);
 
     let isValid = false;
     if (user.password && user.password.startsWith('$2b$')) {
@@ -95,19 +94,17 @@ export async function authUser(username, password) {
     }
 
     if (isValid) {
-      const safeUser = { ...user };
-      delete safeUser.password;
-      delete safeUser.otp_secret;
-      // Convert force_password_change to boolean
-      if (safeUser.force_password_change !== undefined) {
-          safeUser.force_password_change = !!safeUser.force_password_change;
-      }
+      // Another worker can update the account while bcrypt is running.
+      const current = selectActiveUser.get(u);
+      const currentExpiry = expiryEpoch(current?.expiry_date);
+      if (!current || current.id !== user.id || current.token_version !== user.token_version ||
+          (currentExpiry && currentExpiry <= Date.now() / 1000)) return null;
 
       authCache.set(cacheKey, {
-        user: safeUser,
+        user: { id: current.id, token_version: current.token_version },
         expiry: Date.now() + AUTH_CACHE_TTL
       });
-      return user;
+      return current;
     }
 
     return null;
@@ -153,7 +150,7 @@ export async function createDefaultAdmin() {
         .run(username, hashedPassword);
 
       console.log('\\n' + '='.repeat(60));
-      console.log('🔐 DEFAULT ADMIN USER CREATED (WebGUI Only)');
+      console.log('DEFAULT ADMIN USER CREATED (WebGUI Only)');
       console.log('='.repeat(60));
       console.log(`Username: ${username}`);
       // A generated password exists nowhere else, so it has to be printed once.
@@ -164,12 +161,12 @@ export async function createDefaultAdmin() {
         ? 'Password: the value of INITIAL_ADMIN_PASSWORD'
         : `Password: ${passwordToUse}`);
       console.log('='.repeat(60));
-      console.log('⚠️  IMPORTANT: Please change this password after first login!');
-      console.log('ℹ️  NOTE: Admin user is for WebGUI only, not for IPTV streams!');
+      console.log('IMPORTANT: Please change this password after first login!');
+      console.log('NOTE: Admin user is for WebGUI only, not for IPTV streams!');
       console.log('='.repeat(60) + '\\n');
     }
   } catch (error) {
-    console.error('❌ Error creating default admin:', error);
+    console.error('Error creating default admin:', error);
   }
 }
 
@@ -287,12 +284,7 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
     }
   }
 
-  // Only try username/password if token auth didn't succeed
-  if (!user && username && password) {
-    user = await authUser(username, password);
-  }
-
-  // Cached credentials never cache current access: other workers can revoke it.
+  // Cached tokens never cache current access: other workers can revoke it.
   if (user) {
     const current = db.prepare('SELECT * FROM users WHERE id = ? AND is_active = 1').get(user.id);
     const expires = expiryEpoch(current?.expiry_date);
@@ -303,6 +295,8 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
     } else {
       user = { ...user, ...current };
     }
+  } else if (username && password) {
+    user = await authUser(username, password);
   }
 
   // Apply IP Region Lock
@@ -343,7 +337,7 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
         `).run(ip, 'Too many failed Xtream login attempts', expiresAt);
 
         db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(ip, 'ip_blocked', `Too many failed Xtream logins (Threshold: ${threshold})`, now);
-        console.warn(`⛔ Blocking IP ${ip} due to ${failCount} failed Xtream logins`);
+        console.warn(`Blocking IP ${ip} due to ${failCount} failed Xtream logins`);
       }
     }
   }

@@ -130,7 +130,7 @@ export async function fetchProviderCatalog(provider) {
             disarm();
           }
           if (parsed.isM3u) {
-            console.debug('  📂 Detected M3U Playlist');
+            console.debug('  Detected M3U Playlist');
             // Map to Xtream format
             liveChans = parsed.channels.map((ch, idx) => {
               // Generate a stable integer ID from URL

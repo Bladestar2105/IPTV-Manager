@@ -300,27 +300,27 @@ export function initDb(isPrimary) {
     CREATE INDEX IF NOT EXISTS idx_user_channels_cat_sort ON user_channels(user_category_id, sort_order);
     CREATE INDEX IF NOT EXISTS idx_user_channels_prov ON user_channels(provider_channel_id);
 
-    -- ⚡ Bolt: Add composite index for rapid sorting of channels within categories while skipping hidden channels
+    -- Bolt: Add composite index for rapid sorting of channels within categories while skipping hidden channels
     CREATE INDEX IF NOT EXISTS idx_user_channels_cat_hidden_sort ON user_channels(user_category_id, is_hidden, sort_order);
     CREATE INDEX IF NOT EXISTS idx_user_categories_user_sort ON user_categories(user_id, sort_order);
 
-    -- ⚡ Bolt: Add composite indexes for rapid filtering and sorting in provider endpoints without creating Temp B-trees
+    -- Bolt: Add composite indexes for rapid filtering and sorting in provider endpoints without creating Temp B-trees
     CREATE INDEX IF NOT EXISTS idx_pc_prov_type_sort_name ON provider_channels(provider_id, stream_type, original_sort_order, name);
     CREATE INDEX IF NOT EXISTS idx_pc_prov_sort_name ON provider_channels(provider_id, original_sort_order, name);
     CREATE INDEX IF NOT EXISTS idx_pc_prov_type_cat_sort_name ON provider_channels(provider_id, stream_type, original_category_id, original_sort_order, name);
 
-    -- ⚡ Bolt: Add composite index for rapid rate-limiting queries to prevent full table scans during brute-force DoS attacks
+    -- Bolt: Add composite index for rapid rate-limiting queries to prevent full table scans during brute-force DoS attacks
     CREATE INDEX IF NOT EXISTS idx_security_logs_ip_time ON security_logs(ip, timestamp);
   `);
 
             migrateMaintenanceQueue(db);
             const carriedLocks = migrateProviderLockTable(db);
-            if (carriedLocks > 0) console.log(`🔒 Carried ${carriedLocks} lease(s) into the current lock table`);
+            if (carriedLocks > 0) console.log(`Carried ${carriedLocks} lease(s) into the current lock table`);
 
             const staleLocks = sweepExpiredProviderLocks(db);
-            if (staleLocks > 0) console.log(`🔓 Cleared ${staleLocks} expired lock(s)`);
+            if (staleLocks > 0) console.log(`Cleared ${staleLocks} expired lock(s)`);
 
-            console.log("✅ Database OK");
+            console.log("Database OK");
 
             // Migrate providers schema
             migrations.migrateProvidersSchema(db);
@@ -394,7 +394,7 @@ export function initDb(isPrimary) {
             db.exec('DELETE FROM current_streams');
 
         } catch (e) {
-            console.error("❌ DB Error:", e.message);
+            console.error("DB Error:", e.message);
             process.exit(1);
         }
     }

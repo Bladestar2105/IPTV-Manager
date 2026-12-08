@@ -238,7 +238,7 @@ export async function checkProviderExpiry(providerId) {
       }
 
       db.prepare('UPDATE providers SET expiry_date = ? WHERE id = ?').run(expiry, providerId);
-      console.info(`✅ Updated expiry date for provider ${provider.name}: ${expiry}`);
+      console.info(`Updated expiry date for provider ${provider.name}: ${expiry}`);
       return expiry;
     }
   } catch (e) {
@@ -407,7 +407,7 @@ function assertSyncTargetStillValid(providerId, userId, provider, options, initi
 export function reportCatalogWriteDuration(providerId, applyMs) {
   const busyTimeoutMs = resolveBusyTimeoutMs();
   if (applyMs >= busyTimeoutMs) {
-    console.warn(`⚠️ Applying provider ${providerId}'s catalog held the write lock for ${applyMs}ms, `
+    console.warn(`Applying provider ${providerId}'s catalog held the write lock for ${applyMs}ms, `
       + `longer than SQLITE_BUSY_TIMEOUT_MS (${busyTimeoutMs}ms): any other worker writing in that window `
       + 'reports "database is locked". Raise the timeout, or sync fewer providers at once.');
   } else if (applyMs >= busyTimeoutMs / 2) {
@@ -483,7 +483,7 @@ export async function performSync(providerId, userId, options = {}) {
   const lock = acquireProviderLock(providerId, 'sync');
   if (!lock) {
     errorMessage = describeLockConflict(providerId);
-    console.warn(`⏳ ${errorMessage}; skipping this run`);
+    console.warn(`${errorMessage}; skipping this run`);
     // A manual run reports the conflict to its caller and is not retried by
     // anybody, so only a scheduled one needs its next attempt moved.
     if (options?.mode !== 'manual') deferSyncAfterLockConflict(providerId, userId);
@@ -526,7 +526,7 @@ export async function performSync(providerId, userId, options = {}) {
     // Decrypt password for usage
     const fetchProvider = { ...provider, password: decrypt(provider.password) };
 
-    console.info(`🔄 Starting sync for provider ${provider.name} (user ${userId})`);
+    console.info(`Starting sync for provider ${provider.name} (user ${userId})`);
 
     // Fetch and normalize the provider catalog before applying local mappings.
     const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures } =
@@ -758,7 +758,7 @@ export async function performSync(providerId, userId, options = {}) {
           });
 
           categoriesAdded++;
-          console.debug(`  ✅ Created category: ${catName} (${catType}) (id=${newCategoryId})`);
+          console.debug(`  Created category: ${catName} (${catType}) (id=${newCategoryId})`);
         } else if (!mapping && isFirstSync) {
           // First sync: Create mapping without user category
           const mappingInfo = insertFirstSyncMapping.run(providerId, userId, catId, catName, catType);
@@ -775,7 +775,7 @@ export async function performSync(providerId, userId, options = {}) {
             category_type: catType
           });
 
-          console.debug(`  📋 Registered category: ${catName} (${catType})`);
+          console.debug(`  Registered category: ${catName} (${catType})`);
         }
       }
 
@@ -913,7 +913,7 @@ export async function performSync(providerId, userId, options = {}) {
                       !isTrustedMappingAssignment(assignment, assignment.mapping_id)) continue;
                   deleteMappedAssignment.run(assignment.id, assignment.mapping_id);
                   channelAssignments.delete(categoryId);
-                  console.debug(`  🗑️ Removed mapped assignment for moved channel "${newName}"`);
+                  console.debug(`  Removed mapped assignment for moved channel "${newName}"`);
                 }
               }
 
@@ -1071,11 +1071,11 @@ export async function performSync(providerId, userId, options = {}) {
 
     const summary = `${channelsAdded} added, ${channelsUpdated} updated, ${categoriesAdded} categories`;
     if (status === 'success') {
-      console.info(`✅ Sync completed: ${summary}`);
+      console.info(`Sync completed: ${summary}`);
     } else if (status === 'partial') {
-      console.warn(`⚠️ Sync partially completed: ${summary} — ${errorMessage}`);
+      console.warn(`Sync partially completed: ${summary} — ${errorMessage}`);
     } else {
-      console.error(`❌ Sync delivered no catalog for provider ${providerId}: ${errorMessage}`);
+      console.error(`Sync delivered no catalog for provider ${providerId}: ${errorMessage}`);
     }
 
     scheduleSyncFollowups(recordSyncSnapshot(providerId,aiSnapshot));
@@ -1090,7 +1090,7 @@ export async function performSync(providerId, userId, options = {}) {
   } catch (e) {
     status = 'error';
     errorMessage = sanitizeErrorMessage(e);
-    console.error(`❌ Sync failed for provider ${providerId} [${e.code || e.name || 'Error'}]:`, e);
+    console.error(`Sync failed for provider ${providerId} [${e.code || e.name || 'Error'}]:`, e);
 
     finishSyncRun({
       providerId, userId, startTime, config, status, errorMessage,

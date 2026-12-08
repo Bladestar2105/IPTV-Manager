@@ -22,7 +22,7 @@ it('Testing New Encryption (GCM)...', () => {
 
     const parts = encrypted.split(':');
     expect(parts.length).toBe(3);
-    console.log('✅ Format correct (3 parts)');
+    console.log('Format correct (3 parts)');
 });
 
 // 2. Verify Decryption of New Format
@@ -31,7 +31,7 @@ it('Testing Decryption of New Format...', () => {
     const encrypted = encrypt(plaintext);
     const decrypted = decrypt(encrypted);
     expect(decrypted).toBe(plaintext);
-    console.log('✅ Decryption successful');
+    console.log('Decryption successful');
 });
 
 // 3. Verify Backward Compatibility (Legacy CBC)
@@ -45,7 +45,7 @@ it('Testing Backward Compatibility (CBC)...', () => {
 
     const decryptedLegacy = decrypt(legacyCiphertext);
     expect(decryptedLegacy).toBe(legacyPlaintext);
-    console.log('✅ Legacy decryption successful');
+    console.log('Legacy decryption successful');
 });
 
 // 4. Verify Integrity Check (Tampering)
@@ -63,7 +63,7 @@ it('Testing Integrity Check (Tampering)...', () => {
 
     const decryptedTampered1 = decrypt(tamperedCiphertext);
     expect(decryptedTampered1).toBe(null);
-    console.log('✅ Tampered ciphertext rejected (returns null)');
+    console.log('Tampered ciphertext rejected (returns null)');
 
     // 4b. Tamper Tag
     const tamperedParts2 = [...parts];
@@ -74,7 +74,7 @@ it('Testing Integrity Check (Tampering)...', () => {
 
     const decryptedTampered2 = decrypt(tamperedTag);
     expect(decryptedTampered2).toBe(null);
-    console.log('✅ Tampered tag rejected (returns null)');
+    console.log('Tampered tag rejected (returns null)');
 });
 
 });

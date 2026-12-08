@@ -47,7 +47,7 @@ export function checkpointDatabase(connection, dbPath, label) {
       if (pending === 0) {
         console.debug(`${allocation}; all frames checkpointed, allocation can be reused`);
       } else {
-        console.warn(`⚠️ ${allocation}`);
+        console.warn(`${allocation}`);
       }
     }
     return { before, after, busy: Boolean(result?.busy), log, checkpointed, pending };
@@ -78,6 +78,6 @@ export function startWalMaintenance() {
 
   const timer = setInterval(run, intervalMs);
   timer.unref?.();
-  console.info(`🧾 WAL maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
+  console.info(`WAL maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
   return timer;
 }

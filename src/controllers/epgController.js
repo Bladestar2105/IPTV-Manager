@@ -11,7 +11,8 @@ import {
   deleteEpgSourceData,
   getProgramsNow,
   getProgramsScheduleForChannels,
-  clearEpgData
+  clearEpgData,
+  withEpgUpdateLock
 } from '../services/epgService.js';
 import { getXtreamUser } from '../services/authService.js';
 import { isSafeUrl } from '../utils/helpers.js';
@@ -210,18 +211,19 @@ export const updateEpgSourceEndpoint = async (req, res) => {
   }
 };
 
-export const deleteEpgSource = (req, res) => {
+export const deleteEpgSource = async (req, res) => {
   try {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
     const id = Number(req.params.id);
 
-    // Delete from epg.db
-    deleteEpgSourceData(id, 'custom');
-
-    db.prepare('DELETE FROM epg_sources WHERE id = ?').run(id);
-    clearChannelsCache(req.user.id);
+    await withEpgUpdateLock('custom', id, () => {
+      deleteEpgSourceData(id, 'custom');
+      db.prepare('DELETE FROM epg_sources WHERE id = ?').run(id);
+    });
+    clearChannelsCache(undefined, {epg: true});
     res.json({success: true});
   } catch (e) {
+    if (e.code === 'EPG_UPDATE_LOCKED') return res.status(409).json({error: e.message});
     res.status(500).json({error: e.message});
   }
 };

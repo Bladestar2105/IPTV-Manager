@@ -74,7 +74,7 @@ msg_ok "LXC Container $CTID created and started."
 msg_info "Waiting for container to get an IP address..."
 sleep 10
 IP_ADDRESS=""
-for i in {1..30}; do
+for _ in {1..30}; do
     IP_ADDRESS=$(pct exec "$CTID" -- ip -4 addr show eth0 | grep -oP '(?<=inet\s)\d+(\.\d+){3}')
     if [ -n "$IP_ADDRESS" ]; then
         break
@@ -103,5 +103,4 @@ echo "========================================="
 echo "   IPTV-Manager Proxmox LXC Deployed!"
 echo "========================================="
 echo "Access your instance at: http://$IP_ADDRESS:3000"
-echo "To update your instance in the future, access the LXC console and run:"
-echo "/opt/iptv-manager/scripts/update.sh"
+echo "For updates, open the LXC console and follow the procedure in /opt/iptv-manager/README.md."

@@ -29,20 +29,19 @@ try {
   throw error;
 }
 
-async function waitForLoginModal(page) {
-  await page.locator('#login-modal').waitFor({state: 'visible', timeout: 15000});
-  await page.waitForFunction(() => {
-    const modal = document.getElementById('login-modal');
-    // Bootstrap ignores hide() during its entry transition; wait for the
-    // actual ready state before an automated, near-instant login submission.
+async function waitForModal(page, id) {
+  await page.locator(`#${id}`).waitFor({state: 'visible', timeout: 15000});
+  await page.waitForFunction(modalId => {
+    const modal = document.getElementById(modalId);
+    // Bootstrap ignores hide() during its entry transition.
     return modal?.classList.contains('show') && modal.getAttribute('aria-modal') === 'true'
       && modal.getAnimations({subtree:true}).every(animation => animation.playState === 'finished');
-  }, undefined, {timeout: 15000});
+  }, id, {timeout: 15000});
 }
 
 async function login(page, baseUrl, username, password, {reload = true} = {}) {
   if (reload) await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
-  await waitForLoginModal(page);
+  await waitForModal(page, 'login-modal');
   await page.locator('#login-username').fill(username);
   await page.locator('#login-password').fill(password);
   await page.locator('#login-btn').click();
@@ -161,6 +160,13 @@ async function run() {
     }
 
     await login(page, baseUrl, userUsername, userPassword);
+    const languageSelector = page.locator('#language-selector');
+    await languageSelector.selectOption('de');
+    await page.waitForFunction(() => {
+      const flag = document.getElementById('language-flag');
+      return flag?.getAttribute('src') === 'flags/de.svg' && flag.complete && flag.naturalWidth > 0;
+    });
+    await languageSelector.selectOption('en');
     await assertHidden(page.locator('#user-section'), 'Regular users must not see User Management');
     await assertHidden(page.locator('#maintenance-jobs'), 'Regular users must not see maintenance jobs');
     await assertHidden(page.locator('#provider-section'), 'Provider section must be hidden by default');
@@ -248,9 +254,17 @@ async function run() {
     }, liveFixture);
     if (mappingStatuses !== 200) throw new Error(`Regular user EPG mapping failed: ${mappingStatuses}`);
 
+    const epgSourcesRoute = '**/api/epg-sources';
+    await adminPage.route(epgSourcesRoute, route => route.fulfill({json: []}));
     await login(adminPage, baseUrl, adminUsername, adminPassword);
     await assertHidden(adminPage.locator('#maintenance-jobs'), 'Empty background tasks must stay hidden despite Bootstrap card styles');
     await assertVisible(adminPage.locator('#user-section'), 'Admins must see User Management');
+    await adminPage.locator('#epg-sources-list button').click();
+    const addEpgSourceModal = adminPage.locator('#add-epg-source-modal');
+    await waitForModal(adminPage, 'add-epg-source-modal');
+    await addEpgSourceModal.locator('.btn-close').click();
+    await assertHidden(addEpgSourceModal, 'The add-source dialog must close');
+    await adminPage.unroute(epgSourcesRoute);
     // The ephemeral smoke server intentionally has no scheduler: acceptance is
     // persisted and displayed as queued, without fetching the fake provider.
     await adminPage.evaluate(async ({providerId, userId}) => {
@@ -313,7 +327,7 @@ async function run() {
     await adminPage.evaluate(() => { window.privacyPendingLoad = loadSecurity(); });
     await startedSettings;
     await adminPage.locator('[data-action="action-logout"]').click();
-    await waitForLoginModal(adminPage);
+    await waitForModal(adminPage, 'login-modal');
     await login(adminPage, baseUrl, userUsername, userPassword, {reload: false});
     releaseSettings();
     await adminPage.evaluate(() => window.privacyPendingLoad);
@@ -338,7 +352,7 @@ async function run() {
       .waitFor({state: 'visible', timeout: 15000});
 
     await adminPage.locator('[data-action="action-logout"]').click();
-    await waitForLoginModal(adminPage);
+    await waitForModal(adminPage, 'login-modal');
     await login(adminPage, baseUrl, adminUsername, adminPassword, {reload: false});
     await adminPage.locator('#nav-dashboard').click();
     await adminPage.locator('#view-dashboard').waitFor({state: 'visible', timeout: 15000});

@@ -18,6 +18,12 @@ never have to infer a typo from the symptom.
   `production`.
 - `DATA_DIR`: Directory for runtime databases, secrets, uploads, and cache.
   Defaults to the repository root in local runs. Docker sets `DATA_DIR=/data`.
+- `FFMPEG_BIN`: Path to the FFmpeg executable. Docker uses `/usr/bin/ffmpeg`
+  from Alpine's package repositories. Bare-metal installs default to `ffmpeg`
+  on `PATH`. The Debian/Ubuntu installer and updater install the latest FFmpeg
+  package available from the system's configured repositories. Set `FFMPEG_BIN`
+  to use a specific installed executable. An installation updated with an older
+  updater can temporarily use the bundled fallback until system FFmpeg is installed.
 - `JWT_EXPIRES_IN`: Admin JWT lifetime. Defaults to `30d`.
 - `BCRYPT_ROUNDS`: Bcrypt cost factor. Defaults to `10`, minimum `4`, maximum
   `31` — bcrypt's own bounds, which it otherwise applies silently. A value
@@ -275,10 +281,20 @@ require a list refresh if it ignores HTTP cache directives.
   `AUTH_RATE_LIMIT_WINDOW_MS`. Defaults to `100`.
 - `AUTH_RATE_LIMIT_WINDOW_MS`: Authentication-sensitive rate limit window in
   milliseconds. Defaults to `900000` (15 minutes).
+  Invalid passwords and incorrect second-factor codes also count toward the
+  shared Web UI IP-block threshold.
 - `CLIENT_LOG_RATE_LIMIT_MAX`: Maximum unauthenticated client log submissions
   per IP within `CLIENT_LOG_RATE_LIMIT_WINDOW_MS`. Defaults to `120`.
 - `CLIENT_LOG_RATE_LIMIT_WINDOW_MS`: Client log rate limit window in
   milliseconds. Defaults to `3600000` (1 hour).
+
+The API, authentication and client-log limits each use their own counter per
+IP, shared across every worker of an IPTV-Manager instance. Counters live in
+the primary process and survive worker replacement. Each server instance has
+its own counters, which reset when that instance restarts.
+Requests subject to a limit fail if the worker cannot obtain a counter from
+the primary process.
+
 - `HTTP_MAX_REQUEST_MS`: Upper bound for the wait for response headers of one
   outgoing request through the SSRF-safe fetch path, across the whole redirect
   chain. Defaults to `600000` (10 minutes), minimum `1000`. The per-call

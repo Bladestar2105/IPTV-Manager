@@ -20,13 +20,6 @@ vi.mock('node-fetch', () => {
     };
 });
 
-vi.mock('@iptv/xtream-api', () => ({
-    Xtream: class {
-        constructor() {}
-        getChannels() { return Promise.resolve([]); }
-    }
-}));
-
 // 2. Import Modules
 import { performSync } from '../src/services/syncService.js';
 import db from '../src/database/db.js';
