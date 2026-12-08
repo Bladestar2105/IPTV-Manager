@@ -47,7 +47,7 @@ export function loadEpgLogosCache() {
             lastCacheVersion = version;
             lastCacheUpdate = now;
         }
-        console.log(`✅ Loaded ${logos.size} EPG logos into cache`);
+        console.log(`Loaded ${logos.size} EPG logos into cache`);
         return logos;
     } catch (e) {
         console.error('Failed to load EPG logos cache:', e.message);
@@ -268,10 +268,10 @@ export function prePopulateProviderIconCache(providerId) {
         }
 
         if (count > 0 || pruned > 0) {
-            console.log(`✅ Icon cache for provider ${providerId}: ${count} added, ${pruned} stale entries removed`);
+            console.log(`Icon cache for provider ${providerId}: ${count} added, ${pruned} stale entries removed`);
         }
         if (pruneStoppedBy) {
-            console.warn(`⚠️ Icon cache prune for provider ${providerId} stopped at ${pruned}/${stale.length} `
+            console.warn(`Icon cache prune for provider ${providerId} stopped at ${pruned}/${stale.length} `
                 + `stale entries: ${formatDbError(pruneStoppedBy)}; the rest is retried on the next sync`);
         }
     } catch (e) {
@@ -288,7 +288,7 @@ export function clearProviderIconCache(providerId) {
 
     try {
         db.prepare('DELETE FROM provider_icon_cache WHERE provider_id = ?').run(providerId);
-        console.log(`🗑️ Cleared icon cache entries for provider ${providerId}`);
+        console.log(`Cleared icon cache entries for provider ${providerId}`);
     } catch (e) {
         console.error('Failed to clear provider icon cache:', e.message);
     }
@@ -301,7 +301,7 @@ export function invalidateEpgLogosCache() {
     epgLogosCache = null;
     lastCacheUpdate = 0;
     lastCacheVersion = null;
-    console.log('🔄 EPG logos cache invalidated');
+    console.log('EPG logos cache invalidated');
 }
 
 export default {

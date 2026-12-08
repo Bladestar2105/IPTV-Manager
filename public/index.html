@@ -11,7 +11,6 @@
   <link rel="icon" type="image/png" href="logo.png">
   <link href="vendor/bootstrap.min.css" rel="stylesheet">
   <link href="vendor/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="vendor/flag-icons/css/flag-icons.min.css" rel="stylesheet">
   <link href="style.css" rel="stylesheet">
 </head>
 <body>
@@ -49,11 +48,12 @@
           </li>
         </ul>
         <div class="d-flex align-items-center gap-2">
+          <img id="language-flag" src="flags/gb.svg" width="20" height="14" alt="">
           <select id="language-selector" class="form-select form-select-sm bg-dark text-light border-secondary w-auto" data-i18n-label="selectLanguage">
-            <option value="en">🇬🇧 English</option>
-            <option value="de">🇩🇪 Deutsch</option>
-            <option value="fr">🇫🇷 Français</option>
-            <option value="el">🇬🇷 Ελληνικά</option>
+            <option value="en" data-flag="flags/gb.svg">English</option>
+            <option value="de" data-flag="flags/de.svg">Deutsch</option>
+            <option value="fr" data-flag="flags/fr.svg">Français</option>
+            <option value="el" data-flag="flags/gr.svg">Ελληνικά</option>
           </select>
           <button class="btn btn-outline-info btn-sm" data-action="action-show-change-password" data-i18n="change_password">Change Password</button>
           <button class="btn btn-outline-warning btn-sm" data-action="action-show-otp" data-i18n="setup_2fa">2FA</button>

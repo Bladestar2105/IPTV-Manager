@@ -403,16 +403,23 @@ function translatePage() {
   // HTML lang Attribut
   document.documentElement.lang = currentLang;
   
-  console.log(`🌍 Page translated to: ${currentLang}`);
+  console.log(`Page translated to: ${currentLang}`);
 }
 
 // Language Switcher
 document.addEventListener('DOMContentLoaded', () => {
   const langSelector = document.getElementById('language-selector');
   if (langSelector) {
+    const flag = document.getElementById('language-flag');
+    const updateFlag = () => {
+      const source = langSelector.selectedOptions[0]?.dataset.flag;
+      if (flag && source) flag.src = source;
+    };
     langSelector.value = currentLang;
+    updateFlag();
     langSelector.addEventListener('change', (e) => {
       if (setLanguage(e.target.value)) {
+        updateFlag();
         translatePage();
         // Listen neu laden
         if (selectedUserId) {
@@ -2776,7 +2783,7 @@ async function loadEpgSources() {
     if (sources.length === 0) {
       list.innerHTML = `<li class="list-group-item text-center py-4 text-muted">
         <div class="mb-2">${t('noEpgSourcesConfigured')}</div>
-        <button class="btn btn-sm btn-primary mt-2" onclick="showAddEpgSourceModal()">
+        <button type="button" class="btn btn-sm btn-primary mt-2" data-action="action-add-epg-source">
           <i class="bi bi-plus-lg" aria-hidden="true"></i> ${t('addEpgSource')}
         </button>
       </li>`;
@@ -3700,6 +3707,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'action-show-otp': showOtpModal,
         'action-generate-user': generateUser,
         'action-add-provider': showAddProviderModal,
+        'action-add-epg-source': showAddEpgSourceModal,
         'action-copy-all-xtream': () => copyAllXtreamCredentials(e.target.closest('[data-action]')),
         'action-clear-security-logs': clearSecurityLogs,
         'action-clear-client-logs': clearClientLogs,

@@ -13,7 +13,7 @@ if (!JWT_SECRET?.trim() || JWT_SECRET.trim() === 'your_jwt_secret_here') {
     JWT_SECRET = crypto.randomBytes(32).toString('hex');
     fs.writeFileSync(jwtFile, JWT_SECRET, { mode: 0o600 });
     fs.chmodSync(jwtFile, 0o600);
-    console.log('🔐 Generated new unique JWT secret and saved to jwt.secret');
+    console.log('Generated new unique JWT secret and saved to jwt.secret');
   }
 }
 
@@ -25,7 +25,7 @@ if (!ENCRYPTION_KEY) {
   } else {
     ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
     fs.writeFileSync(keyFile, ENCRYPTION_KEY, { mode: 0o600 });
-    console.log('🔐 Generated new unique encryption key and saved to secret.key');
+    console.log('Generated new unique encryption key and saved to secret.key');
   }
 }
 // Ensure key is 32 bytes for AES-256

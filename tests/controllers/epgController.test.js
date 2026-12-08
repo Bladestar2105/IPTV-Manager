@@ -6,8 +6,10 @@ import db, { initDb } from '../../src/database/db.js';
 import * as epgController from '../../src/controllers/epgController.js';
 import * as epgService from '../../src/services/epgService.js';
 import * as helpers from '../../src/utils/helpers.js';
+import { acquireLock } from '../../src/services/providerLockService.js';
 
-vi.mock('../../src/services/epgService.js', () => ({
+vi.mock('../../src/services/epgService.js', async (importOriginal) => ({
+    ...(await importOriginal()),
     loadAllEpgChannels: vi.fn(),
     deleteEpgSourceData: vi.fn(),
     updateEpgSource: vi.fn(),
@@ -165,6 +167,25 @@ describe('EPG Controller', () => {
     });
 
     describe('deleteEpgSource', () => {
+        it('keeps the source intact while an update holds its lock', async () => {
+            const { lastInsertRowid: id } = db.prepare('INSERT INTO epg_sources (name, url) VALUES (?, ?)')
+                .run('Updating source', 'https://guide.example/epg.xml');
+            const lock = acquireLock(`epg:custom:${id}`, 'epg');
+            expect(lock).toBeTruthy();
+            const req = { user: { is_admin: true }, params: { id } };
+            const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+
+            try {
+                await epgController.deleteEpgSource(req, res);
+
+                expect(res.status).toHaveBeenCalledWith(409);
+                expect(epgService.deleteEpgSourceData).not.toHaveBeenCalled();
+                expect(db.prepare('SELECT id FROM epg_sources WHERE id = ?').get(id)).toEqual({ id });
+            } finally {
+                lock.release();
+            }
+        });
+
         it('should delete source and trigger data cleanup', async () => {
             const info = db.prepare('INSERT INTO epg_sources (name, url, enabled) VALUES (?, ?, ?)').run('To Delete', 'http://del.com', 1);
             const id = info.lastInsertRowid;

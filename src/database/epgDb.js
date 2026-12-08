@@ -69,9 +69,9 @@ export function initEpgDb() {
     // idempotent and also repairs any later skew.
     db.exec('UPDATE epg_import_state SET claimed_seq = promoted_seq WHERE claimed_seq < promoted_seq');
 
-    console.log("✅ EPG Database initialized");
+    console.log("EPG Database initialized");
   } catch (e) {
-    console.error("❌ EPG DB Init Error:", e.message);
+    console.error("EPG DB Init Error:", e.message);
   }
 }
 

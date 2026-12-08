@@ -52,6 +52,7 @@ export const login = async (req, res) => {
     // 1. Check admin_users
     let user = db.prepare('SELECT *, 1 as is_admin FROM admin_users WHERE username = ? AND is_active = 1').get(username);
     let table = 'admin_users';
+    let failure = 'invalid_credentials';
 
     // 2. Check users if not found in admin
     if (!user) {
@@ -95,20 +96,15 @@ export const login = async (req, res) => {
           isValid = crypto.timingSafeEqual(a, b) && typeof decrypted === 'string';
       }
 
-      if (isValid) {
-        // Check OTP
-        if (user.otp_enabled) {
-            if (!otp_code) {
-                return res.status(401).json({ error: 'otp_required', require_otp: true });
-            }
-            // Verify OTP
-            const secret = decrypt(user.otp_secret);
-            const isValidOtp = verifyTotpToken({ token: otp_code, secret });
-            if (!isValidOtp) {
-                return res.status(401).json({ error: 'invalid_otp' });
-            }
+      if (isValid && user.otp_enabled) {
+        if (!otp_code) {
+          return res.status(401).json({ error: 'otp_required', require_otp: true });
         }
+        isValid = verifyTotpToken({ token: otp_code, secret: decrypt(user.otp_secret) });
+        if (!isValid) failure = 'invalid_otp';
+      }
 
+      if (isValid) {
         // Convert to boolean for consistency
         user.is_admin = !!user.is_admin;
 
@@ -161,11 +157,11 @@ export const login = async (req, res) => {
         `).run(ip, 'Too many failed login attempts', expiresAt);
 
         db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(ip, 'ip_blocked', `Too many failed WebUI logins (Threshold: ${threshold})`, now);
-        console.warn(`⛔ Blocking IP ${ip} due to ${failCount} failed logins`);
+        console.warn(`Blocking IP ${ip} due to ${failCount} failed logins`);
       }
     }
 
-    return res.status(401).json({error: 'invalid_credentials'});
+    return res.status(401).json({error: failure});
   } catch (e) {
     console.error('Login error:', e);
     res.status(500).json({error: 'server_error'});
@@ -301,7 +297,7 @@ export const changePassword = async (req, res) => {
 
     db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'password_changed', `User ${user.username} changed their password`, Math.floor(Date.now() / 1000));
 
-    console.log(`✅ Password changed for ${isAdmin ? 'admin' : 'user'}: ${user.username}`);
+    console.log(`Password changed for ${isAdmin ? 'admin' : 'user'}: ${user.username}`);
 
     res.json({
       success: true,
@@ -320,7 +316,7 @@ export const createPlayerToken = (req, res) => {
 
     // Security: Only allow admins to generate tokens for others
     if (!req.user.is_admin && String(req.user.id) !== String(user_id)) {
-      console.warn(`⛔ IDOR Attempt: User ${req.user.username} (ID: ${req.user.id}) tried to generate token for ID: ${user_id}`);
+      console.warn(`IDOR Attempt: User ${req.user.username} (ID: ${req.user.id}) tried to generate token for ID: ${user_id}`);
       return res.status(403).json({ error: 'Access denied' });
     }
 

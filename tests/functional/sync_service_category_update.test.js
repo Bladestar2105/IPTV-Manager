@@ -14,28 +14,6 @@ vi.mock('../../src/utils/network.js', async importOriginal => ({
   }))
 }));
 
-// Mock the Xtream client to return a predictable set of channels
-vi.mock('@iptv/xtream-api', () => {
-  return {
-    Xtream: class {
-      constructor() {}
-      getChannels() {
-        return Promise.resolve([
-          {
-            num: 1,
-            name: 'DE RTL',
-            stream_type: 'live',
-            stream_id: 1234,
-            stream_icon: 'logo.png',
-            epg_channel_id: 'rtl',
-            category_id: '10', // Live category
-          }
-        ]);
-      }
-    }
-  };
-});
-
 describe('Sync Service Functional Tests', () => {
   let userId;
   let providerId;
@@ -132,10 +110,6 @@ describe('Sync Service Functional Tests', () => {
         json: () => Promise.resolve([]) // Return empty array for everything else (e.g. series, live_streams)
       };
     });
-
-    // The Xtream SDK client needs to return empty for live channels so the VOD is the only thing processed for 1234
-    const xtreamApi = await import('@iptv/xtream-api');
-    xtreamApi.Xtream.prototype.getChannels = vi.fn().mockResolvedValue([]);
 
     // Perform second sync
     const result = await performSync(providerId, userId, { mode: 'manual', actor, allowCrossOwner: true });

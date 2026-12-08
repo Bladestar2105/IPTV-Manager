@@ -16,7 +16,6 @@ vi.mock('../src/utils/network.js', async importOriginal => ({
   ...(await importOriginal()), fetchSafe,
 }));
 vi.mock('../src/utils/playlistParser.js', () => ({ parseM3uStream }));
-vi.mock('@iptv/xtream-api', () => ({ Xtream: class {} }));
 
 const { discardBody } = await import('../src/utils/network.js');
 const { fetchProviderCatalog } = await import('../src/services/providerCatalogSyncService.js');

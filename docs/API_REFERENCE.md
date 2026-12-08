@@ -410,6 +410,9 @@ assignment ID do not depend on source row order.
 and, for share guests, to the share's allowed channel list. The web player uses
 this endpoint for timeline data after rendering the channel list.
 
+`DELETE /api/epg-sources/:id` takes the same source lock as a refresh. It returns
+HTTP 409 when the lock is held or unavailable. Retry once the refresh finishes.
+
 `POST /api/mapping/auto` accepts `background: true` and returns a `job_id`.
 Poll `GET /api/mapping/jobs/:id` for `status`, `progress`, and `matched`.
 The web UI resumes polling an accepted job after a reload in the same browser
@@ -510,9 +513,16 @@ JWT.
 - `PUT /api/sync-configs/:id`
 - `DELETE /api/sync-configs/:id`
 
-`POST /api/import` expects the multipart file field `file`. An unexpected file
-field returns HTTP `400` with `{"error":"Unexpected field"}`; this response
-remains stable across upload-library updates.
+`POST /api/export` and `POST /api/import` require an admin JWT. The import
+checks permissions before reading the multipart upload. It expects a `file`
+field and a `password` field. An unexpected file field returns HTTP `400`
+with `{"error":"Unexpected field"}`.
+
+Export archives include EPG channel overrides for the provider channels they
+contain. A single-user export includes overrides for that user's providers.
+Import reconnects overrides to the restored channels and accepts older archives
+without the optional `epg_channel_mappings` field. The destination resolves the
+stored guide IDs against its own EPG catalog.
 
 Sync configs accept an optional `sync_series_episodes` flag (default `1`).
 When enabled, each provider sync also fetches series episodes via
@@ -949,6 +959,13 @@ repopulates it with series-scoped keys.
 - `GET /series/token/auth/:episode_id.:ext?subtitle_track=<index>&subtitle_format=vtt`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.ts`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.m3u8`
+
+Server-side track probes, subtitle extraction and movie or series transcoding
+accept single-file media. Manager relays byte ranges for the selected file and
+checks the upstream destination on every request and redirect. The native
+process uses a short-lived loopback proxy with a fixed input, while Manager
+keeps provider credentials and per-origin cookies. Playlists continue through
+the normal HLS and DASH manifest endpoints.
 
 ## Stalker/MAG (Experimental)
 

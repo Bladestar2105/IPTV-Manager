@@ -138,12 +138,12 @@ describe('lazy provider archive backfill', () => {
 
   it('preserves Unicode prose and valid language tags while retaining only policy-approved public links', async () => {
     readBodyWithLimit.mockResolvedValue({ epg_listings: [{ ...archive(),
-      title: encoded('Über die Welt – 東京'), description: encoded('Café für alle 🎬 https://www.imdb.com/title/tt123/'), lang: encoded('de-DE'),
+      title: encoded('Über die Welt – 東京'), description: encoded('Café für alle \u{1F3AC} https://www.imdb.com/title/tt123/'), lang: encoded('de-DE'),
     }] });
 
     await refreshProviderArchive(101, 7, async () => true);
 
-    expect(stored()[0]).toMatchObject({ title: 'Über die Welt – 東京', desc: 'Café für alle 🎬 https://www.imdb.com/title/tt123/', lang: 'de-DE' });
+    expect(stored()[0]).toMatchObject({ title: 'Über die Welt – 東京', desc: 'Café für alle \u{1F3AC} https://www.imdb.com/title/tt123/', lang: 'de-DE' });
   });
 
   it('deduplicates simultaneous lookups and honors the shared cooldown lock', async () => {

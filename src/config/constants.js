@@ -13,6 +13,7 @@ const __dirname = path.dirname(__filename);
 // in the working directory, logs the usual "listening" line and is reachable by
 // nothing. 65535 is the protocol's own ceiling.
 export const PORT = resolveBudget(process.env.PORT, 3000, 1, 65535, 'PORT');
+export const FFMPEG_PATH = process.env.FFMPEG_BIN || 'ffmpeg';
 // src/config/../../ -> root
 export const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../../');
 export const CACHE_DIR = path.join(DATA_DIR, 'cache');

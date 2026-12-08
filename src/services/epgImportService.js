@@ -190,13 +190,13 @@ export function resolveStageSweepIntervalMs(raw = process.env.EPG_STAGE_SWEEP_IN
 export function startEpgStageMaintenance(stageDatabase, intervalMs = resolveStageSweepIntervalMs()) {
     const run = () => {
         const dropped = dropOrphanedStagingTables(stageDatabase);
-        if (dropped > 0) console.info(`🧹 Removed ${dropped} orphaned EPG staging table(s)`);
+        if (dropped > 0) console.info(`Removed ${dropped} orphaned EPG staging table(s)`);
         const revived = resetAbandonedEpgImports(stageDatabase);
-        if (revived > 0) console.info(`🧹 Re-enabled ${revived} EPG source(s) whose import had died`);
+        if (revived > 0) console.info(`Re-enabled ${revived} EPG source(s) whose import had died`);
     };
     const timer = setInterval(run, intervalMs);
     timer.unref?.();
-    console.info(`🧾 EPG staging maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
+    console.info(`EPG staging maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
     return timer;
 }
 
@@ -429,7 +429,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
         } else if (sourceType === 'provider') {
             mainDb.prepare('UPDATE providers SET last_epg_attempt = ? WHERE id = ?').run(attemptedAt, sourceId);
         }
-        console.debug(`📡 Fetching EPG for ${sourceType} ${sourceId} from: ${redactUrl(url)}`);
+        console.debug(`Fetching EPG for ${sourceType} ${sourceId} from: ${redactUrl(url)}`);
         // fetchSafe performs isSafeUrl check
         const response = await fetchSafe(url, { allowSelfSigned: true });
         if (!response.ok) { discardBody(response); throw new Error(`HTTP ${response.status}`); }
@@ -471,7 +471,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
                 disarmPeek();
             }
             if (chunk && chunk.length >= 2 && chunk[0] === 0x1f && chunk[1] === 0x8b) {
-                console.debug(`📦 Detected GZIP stream for ${sourceType} ${sourceId}, decompressing...`);
+                console.debug(`Detected GZIP stream for ${sourceType} ${sourceId}, decompressing...`);
 
                 const MAX_EPG_UNCOMPRESSED_SIZE = 500 * 1024 * 1024; // 500MB
                 let decompressedSize = 0;
@@ -714,7 +714,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
                     // A truncated feed is not a complete one. Promoting what was
                     // parsed would replace a complete snapshot with a partial
                     // one, which is exactly what staging exists to prevent.
-                    console.warn(`⚠️ Truncated GZIP stream for ${sourceType} ${sourceId}; keeping the previous data`);
+                    console.warn(`Truncated GZIP stream for ${sourceType} ${sourceId}; keeping the previous data`);
                     reject(new Error('EPG download ended unexpectedly; the feed was incomplete'));
                 } else {
                     reject(err);
@@ -739,7 +739,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
         const imported = promoteStagedEpg(importDb, stage, sourceType, sourceId, runSeq, retentionCutoff, now,
             referencedIds, providerIds);
         if (imported.superseded) {
-            console.info(`⏭️ EPG import for ${sourceType} ${sourceId} superseded by a newer run; older snapshot discarded`);
+            console.info(`EPG import for ${sourceType} ${sourceId} superseded by a newer run; older snapshot discarded`);
             if (sourceType === 'custom') {
                 mainDb.prepare('UPDATE epg_sources SET is_updating = 0 WHERE id = ?').run(sourceId);
             }
@@ -753,11 +753,11 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
         // Invalidate EPG logos cache after successful update
         invalidateEpgLogosCache();
 
-        console.info(`✅ EPG updated for ${sourceType} ${sourceId}: ${imported.channels} channels, ${imported.programs} programmes`);
+        console.info(`EPG updated for ${sourceType} ${sourceId}: ${imported.channels} channels, ${imported.programs} programmes`);
         return { success: true, channels: imported.channels, programs: imported.programs };
 
     } catch (e) {
-        console.error(`❌ EPG update failed: ${redactUrl(url)}`, sanitizeErrorMessage(e));
+        console.error(`EPG update failed: ${redactUrl(url)}`, sanitizeErrorMessage(e));
         if (sourceType === 'custom') {
             mainDb.prepare('UPDATE epg_sources SET is_updating = 0 WHERE id = ?').run(sourceId);
         }

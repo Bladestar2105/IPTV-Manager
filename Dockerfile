@@ -13,6 +13,10 @@ RUN if [ "$INSTALL_AI_CODEX_SANDBOX" = "true" ]; then \
       apk add --no-cache bubblewrap && npm install --global @openai/codex@0.154.0; \
     fi
 
+# Use Alpine's security updates for FFmpeg.
+RUN apk add --no-cache ffmpeg
+ENV FFMPEG_BIN=/usr/bin/ffmpeg
+
 # Copy package files
 COPY package.json package-lock.json ./
 

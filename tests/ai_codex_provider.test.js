@@ -1016,6 +1016,7 @@ describe('personal ChatGPT sign-in ownership across workers and sessions', () =>
 describe('personal ChatGPT runtime robustness', () => {
     it('clears a plaintext credential left behind by a runtime that never tore down', async () => {
         const connection = await linkedConnection();
+        await idleRuntimes();
         const paths = credentials.identityPaths('user:1', connection.id);
         // A killed worker leaves the hydrated file behind; nothing removes it and
         // it would otherwise reach a data-directory backup.
@@ -1033,10 +1034,10 @@ describe('personal ChatGPT runtime robustness', () => {
     it('releases a dead worker\'s lease and plaintext without waiting for a full restart', async () => {
         const connection = await linkedConnection();
         const paths = credentials.identityPaths('user:1', connection.id);
-        credentials.hydrate('user:1', connection.id);
         // A worker that was killed while holding its lease. The primary keeps
         // running, so the startup sweep is not going to happen.
         await seedLease(connection.id, 'dead-worker-lease', { pid: 987654 });
+        credentials.hydrate('user:1', connection.id);
         expect(fs.existsSync(paths.authFile)).toBe(true);
         const released = await credentials.releaseWorkerRuntimes(987654);
         expect(released).toMatchObject({ leases: 1, cleared: 1 });

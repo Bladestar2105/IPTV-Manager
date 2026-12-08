@@ -75,7 +75,7 @@ describe('read-then-write transactions', () => {
 const CONTROLLERS = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'controllers');
 
 describe('controllers', () => {
-  it('never opens a transaction with a deferred BEGIN', () => {
+  it('reserves deferred BEGIN for the read-only export snapshot', () => {
     const offenders = readdirSync(CONTROLLERS, { withFileTypes: true })
       .filter(entry => entry.isFile() && entry.name.endsWith('.js'))
       .flatMap(entry => {
@@ -83,6 +83,7 @@ describe('controllers', () => {
         return readFileSync(file, 'utf8').split('\n')
           .map((line, index) => ({ line, index }))
           .filter(({ line }) => /\b\w*[Dd]b\.transaction\s*\(/.test(line))
+          .filter(({ line }) => entry.name !== 'systemDataController.js' || !line.includes('db.transaction(readExportSnapshot)'))
           .map(({ line, index }) => `${entry.name}:${index + 1} — ${line.trim().slice(0, 100)}`);
       });
 

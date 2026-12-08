@@ -131,7 +131,7 @@ const translations = {
     noChannelsAvailable: 'No channels available',
     available: 'Available ({count})',
     assigned: 'Assigned ({count})',
-    loadingChannels: '⏳ Loading channels...',
+    loadingChannels: 'Loading channels...',
     loadingError: 'Loading error',
     noResults: 'No results for "{search}"',
     moreChannels: '... and {count} more (refine search)',
@@ -332,6 +332,7 @@ const translations = {
     lastViewed: 'Last Viewed',
     currentViewers: 'Current Viewers',
     duration: 'Duration',
+    catalogRating: 'Rating',
     terminateStream: 'Terminate',
     confirmTerminateStream: 'Terminate this active stream?',
     ip: 'IP Address',
@@ -726,7 +727,7 @@ const translations = {
     noChannelsAvailable: 'Keine Kanäle vorhanden',
     available: 'Verfügbar ({count})',
     assigned: 'Zugewiesen ({count})',
-    loadingChannels: '⏳ Lade Kanäle...',
+    loadingChannels: 'Lade Kanäle...',
     loadingError: 'Fehler beim Laden',
     noResults: 'Keine Treffer für "{search}"',
     moreChannels: '... und {count} weitere (Suche verfeinern)',
@@ -927,6 +928,7 @@ const translations = {
     lastViewed: 'Zuletzt gesehen',
     currentViewers: 'Aktuelle Zuschauer',
     duration: 'Dauer',
+    catalogRating: 'Bewertung',
     terminateStream: 'Beenden',
     confirmTerminateStream: 'Diesen aktiven Stream beenden?',
     ip: 'IP-Adresse',
@@ -1320,7 +1322,7 @@ const translations = {
     noChannelsAvailable: 'Aucune chaîne disponible',
     available: 'Disponible ({count})',
     assigned: 'Attribué ({count})',
-    loadingChannels: '⏳ Chargement des chaînes...',
+    loadingChannels: 'Chargement des chaînes...',
     loadingError: 'Erreur de chargement',
     noResults: 'Aucun résultat pour "{search}"',
     moreChannels: '... et {count} de plus (affiner la recherche)',
@@ -1521,6 +1523,7 @@ const translations = {
     lastViewed: 'Vu pour la dernière fois',
     currentViewers: 'Spectateurs actuels',
     duration: 'Durée',
+    catalogRating: 'Note',
     terminateStream: 'Terminer',
     confirmTerminateStream: 'Terminer ce flux actif ?',
     ip: 'Adresse IP',
@@ -1914,7 +1917,7 @@ const translations = {
     noChannelsAvailable: 'Δεν υπάρχουν διαθέσιμα κανάλια',
     available: 'Διαθέσιμα ({count})',
     assigned: 'Ανατεθειμένα ({count})',
-    loadingChannels: '⏳ Φόρτωση καναλιών...',
+    loadingChannels: 'Φόρτωση καναλιών...',
     loadingError: 'Σφάλμα φόρτωσης',
     noResults: 'Δεν βρέθηκαν αποτελέσματα για "{search}"',
     moreChannels: '... και {count} ακόμα (βελτιώστε την αναζήτηση)',
@@ -2115,6 +2118,7 @@ const translations = {
     lastViewed: 'Τελευταία Προβολή',
     currentViewers: 'Τρέχοντες Θεατές',
     duration: 'Διάρκεια',
+    catalogRating: 'Βαθμολογία',
     terminateStream: 'Τερματισμός',
     confirmTerminateStream: 'Τερματισμός αυτής της ενεργής ροής;',
     ip: 'Διεύθυνση IP',
@@ -2426,4 +2430,4 @@ window.setLanguage = setLanguage;
 window.currentLang = currentLang;
 window.availableLanguages = Object.keys(translations);
 
-console.log(`🌍 Language: ${currentLang}`);
+console.log(`Language: ${currentLang}`);

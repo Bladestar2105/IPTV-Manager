@@ -72,6 +72,27 @@ describe('current IPTV account and share access', () => {
     expect(await getXtreamUser(req)).toBeNull();
   });
 
+  it('authenticates passwords against the current username after a rename', async () => {
+    const req = xtreamRequest(credentials);
+    expect((await getXtreamUser(req)).id).toBe(userId);
+    const username = 'renamed:access-user';
+    db.prepare('UPDATE users SET username=? WHERE id=?').run(username, userId);
+
+    expect(await getXtreamUser(req)).toBeNull();
+    expect(await getXtreamUser(xtreamRequest({ ...credentials, token: 'unknown-token' }))).toBeNull();
+    expect((await getXtreamUser(xtreamRequest({ ...credentials, username }))).id).toBe(userId);
+  });
+
+  it('keeps cached player tokens bound to the same account after a rename', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare('INSERT INTO temporary_tokens(token,user_id,expires_at) VALUES(?,?,?)').run('access-token', userId, now + 3600);
+    const req = xtreamRequest({ ...credentials, token: 'access-token' });
+    expect((await getXtreamUser(req)).id).toBe(userId);
+    db.prepare('UPDATE users SET username=? WHERE id=?').run('renamed-user', userId);
+
+    expect(await getXtreamUser(req)).toMatchObject({ id: userId, username: 'renamed-user' });
+  });
+
   it('uses current share channels and rejects a deleted share after caching', async () => {
     db.prepare('INSERT INTO shared_links(token,user_id,channels) VALUES(?,?,?)').run('access-share', userId, '[101]');
     const req = xtreamRequest({ token: 'access-share' });

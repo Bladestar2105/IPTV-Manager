@@ -10,7 +10,6 @@ vi.mock('../src/utils/network.js', async importOriginal => ({
 vi.mock('../src/utils/crypto.js', () => ({ decrypt: v => v, encrypt: v => v }));
 vi.mock('../src/utils/playlistParser.js', () => ({ parseM3uStream: vi.fn() }));
 vi.mock('../src/services/logoResolver.js', () => ({ prePopulateProviderIconCache: vi.fn() }));
-vi.mock('@iptv/xtream-api', () => ({ Xtream: class { getChannels() { return Promise.resolve([]); } } }));
 vi.mock('../src/services/ai/syncHistory.js', () => ({
   captureSyncSnapshot: () => null, recordSyncSnapshot: () => [], scheduleSyncFollowups: () => {},
 }));

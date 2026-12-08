@@ -35,38 +35,37 @@ export const createBackup = (req, res) => {
     const { name } = req.body;
     if (!name || typeof name !== 'string') return res.status(400).json({ error: 'Name is required' });
 
-    // Check backup limit
-    const backupCount = db.prepare('SELECT COUNT(*) as count FROM user_backups WHERE user_id = ?').get(userId).count;
-    if (backupCount >= 5) {
-      return res.status(400).json({ error: 'Backup limit reached' });
-    }
+    const info = immediateTransaction(db, () => {
+      const backupCount = db.prepare('SELECT COUNT(*) as count FROM user_backups WHERE user_id = ?').get(userId).count;
+      if (backupCount >= 5) return null;
 
-    // Collect data
-    const userCategories = db.prepare('SELECT * FROM user_categories WHERE user_id = ?').all(userId);
-    const categoryIds = userCategories.map(c => c.id);
+      const userCategories = db.prepare('SELECT * FROM user_categories WHERE user_id = ?').all(userId);
+      const categoryIds = userCategories.map(c => c.id);
 
-    let userChannels = [];
-    let categoryMappings = [];
+      let userChannels = [];
+      let categoryMappings = [];
 
-    if (categoryIds.length > 0) {
-      const placeholders = Array(categoryIds.length).fill('?').join(',');
-      userChannels = db.prepare(`SELECT * FROM user_channels WHERE user_category_id IN (${placeholders})`).all(...categoryIds);
-      categoryMappings = db.prepare(`SELECT * FROM category_mappings WHERE user_category_id IN (${placeholders})`).all(...categoryIds);
-    }
+      if (categoryIds.length > 0) {
+        const placeholders = Array(categoryIds.length).fill('?').join(',');
+        userChannels = db.prepare(`SELECT * FROM user_channels WHERE user_category_id IN (${placeholders})`).all(...categoryIds);
+        categoryMappings = db.prepare(`SELECT * FROM category_mappings WHERE user_category_id IN (${placeholders})`).all(...categoryIds);
+      }
 
-    const backupData = JSON.stringify({
-      format_version: 2,
-      assignment_provenance_version: 1,
-      userCategories,
-      userChannels,
-      categoryMappings
-    });
+      const backupData = JSON.stringify({
+        format_version: 2,
+        assignment_provenance_version: 1,
+        userCategories,
+        userChannels,
+        categoryMappings
+      });
 
-    const info = db.prepare(`
-      INSERT INTO user_backups (user_id, name, timestamp, category_count, channel_count, data)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(userId, name.trim(), Date.now(), userCategories.length, userChannels.length, backupData);
+      return db.prepare(`
+        INSERT INTO user_backups (user_id, name, timestamp, category_count, channel_count, data)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(userId, name.trim(), Date.now(), userCategories.length, userChannels.length, backupData);
+    })();
 
+    if (!info) return res.status(400).json({ error: 'Backup limit reached' });
     res.json({ id: info.lastInsertRowid, success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });

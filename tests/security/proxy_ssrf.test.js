@@ -53,9 +53,35 @@ describe('SSRF Protection', () => {
       safeLookup('google.com', {}, (err, address, family) => {
         expect(err).toBeNull();
         expect(address).toBe('8.8.8.8');
+        expect(family).toBe(4);
         done();
       });
     }));
+
+    it('passes validated IPv6 and IPv4 records to callers requesting all results', () => {
+      const addresses = [{ address: '2606:4700:4700::1111', family: 6 }, { address: '8.8.8.8', family: 4 }];
+      const options = { all: true, order: 'verbatim' };
+      dns.lookup.mockImplementationOnce((_hostname, _options, callback) => callback(null, addresses));
+      const receive = vi.fn();
+
+      safeLookup('fixture.example', options, receive);
+
+      expect(dns.lookup).toHaveBeenCalledWith('fixture.example', options, expect.any(Function));
+      expect(receive).toHaveBeenCalledExactlyOnceWith(null, addresses);
+    });
+
+    it.each([
+      ['a reserved address', [{ address: '192.0.2.1', family: 4 }]],
+      ['a mismatched address family', [{ address: '8.8.8.8', family: 6 }]],
+    ])('rejects a DNS result list containing %s', (_label, records) => {
+      const addresses = [{ address: '2606:4700:4700::1111', family: 6 }, ...records];
+      dns.lookup.mockImplementationOnce((_hostname, _options, callback) => callback(null, addresses));
+      const receive = vi.fn();
+
+      safeLookup('fixture.example', { all: true }, receive);
+
+      expect(receive).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    });
 
     it('should error for private LAN IP', () => new Promise(done => {
       dns.lookup.mockImplementation((hostname, options, callback) => {

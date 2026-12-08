@@ -60,6 +60,10 @@ if ! runuser -u iptv-manager -- git merge-base --is-ancestor HEAD "$target_commi
     exit 1
 fi
 
+echo ">> Installing available FFmpeg package updates..."
+apt-get update -y
+apt-get install -y ffmpeg
+
 service_was_running=false
 if systemctl is-active --quiet "$SERVICE_NAME"; then
     service_was_running=true
@@ -109,6 +113,7 @@ runuser -u iptv-manager -- git archive "$target_commit" | runuser -u iptv-manage
 echo ">> Preparing application dependencies before stopping the service..."
 (
     cd "$staging_dir"
+    export FFMPEG_BIN=/usr/bin/ffmpeg
     runuser -u iptv-manager -- npm ci --omit=dev
 )
 test -d "$staging_dir/node_modules"

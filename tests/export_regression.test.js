@@ -10,6 +10,7 @@ describe('Export/Import Regression Tests', () => {
     const TEST_PROVIDER_PLAINTEXT = 'plaintextpassword';
     const previousDataDir = process.env.DATA_DIR;
     let db;
+    let openDbConnection;
     let systemController;
     let encrypt;
     let decrypt;
@@ -26,6 +27,7 @@ describe('Export/Import Regression Tests', () => {
 
         const dbModule = await import('../src/database/db.js');
         db = dbModule.default;
+        openDbConnection = dbModule.openDbConnection;
         systemController = await import('../src/controllers/systemController.js');
         const cryptoModule = await import('../src/utils/crypto.js');
         encrypt = cryptoModule.encrypt;
@@ -58,6 +60,48 @@ describe('Export/Import Regression Tests', () => {
         }
     });
 
+    it('removes the temporary import file when an administrator omits the password', async () => {
+        fs.writeFileSync(tempFilePath, '{}');
+        const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+
+        await systemController.importData({
+            user: { is_admin: true }, body: {}, file: { path: tempFilePath }
+        }, res);
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(fs.existsSync(tempFilePath)).toBe(false);
+    });
+
+    it('exports one snapshot while another worker commits catalog changes', () => {
+        const userId = db.prepare("INSERT INTO users (username, password) VALUES ('snapshot_before', 'pass')").run().lastInsertRowid;
+        const categoryId = db.prepare("INSERT INTO user_categories (user_id, name) VALUES (?, 'Before')").run(userId).lastInsertRowid;
+        const otherWorker = openDbConnection();
+        otherWorker.pragma('busy_timeout = 0');
+        const update = otherWorker.transaction(() => {
+            otherWorker.prepare("UPDATE users SET username = 'snapshot_after' WHERE id = ?").run(userId);
+            otherWorker.prepare("UPDATE user_categories SET name = 'After' WHERE id = ?").run(categoryId);
+        });
+        const prepare = db.prepare.bind(db);
+        const prepareSpy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+            if (sql.startsWith('SELECT * FROM providers')) update();
+            return prepare(sql);
+        });
+        const res = { status: vi.fn().mockReturnThis(), json: vi.fn(), setHeader: vi.fn(), send: vi.fn() };
+
+        try {
+            systemController.exportData({ user: { is_admin: true }, body: { user_id: userId, password: TEST_EXPORT_PASSWORD }, query: {} }, res);
+        } finally {
+            prepareSpy.mockRestore();
+            otherWorker.close();
+        }
+
+        expect(res.send).toHaveBeenCalledOnce();
+        const snapshot = JSON.parse(zlib.gunzipSync(decryptWithPassword(res.send.mock.calls[0][0], TEST_EXPORT_PASSWORD)));
+        expect(snapshot.users[0].username).toBe('snapshot_before');
+        expect(snapshot.categories[0].name).toBe('Before');
+        expect(db.prepare('SELECT name FROM user_categories WHERE id = ?').get(categoryId).name).toBe('After');
+    });
+
     it('should export and import correctly (standard workflow)', async () => {
         // 1. Create User
         const userRes = db.prepare(`
@@ -68,10 +112,16 @@ describe('Export/Import Regression Tests', () => {
 
         // 2. Create Provider with Encrypted Password
         const encryptedPass = encrypt(TEST_PROVIDER_PASSWORD);
-        db.prepare(`
-            INSERT INTO providers (name, url, username, password, user_id, timeshift_timezone)
-            VALUES (?, ?, ?, ?, ?, ?)
-        `).run('TestProvider', 'http://example.com', 'user', encryptedPass, userId, 'Europe/Berlin');
+        const providerId = db.prepare(`
+            INSERT INTO providers (name, url, username, password, user_id, timeshift_timezone, use_mapped_epg_icon)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+        `).run('TestProvider', 'http://example.com', 'user', encryptedPass, userId, 'Europe/Berlin').lastInsertRowid;
+        const channelId = db.prepare(`
+            INSERT INTO provider_channels (provider_id, remote_stream_id, name, epg_channel_id)
+            VALUES (?, 1, 'Guide channel', 'provider.default')
+        `).run(providerId).lastInsertRowid;
+        db.prepare('INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (?, ?)')
+            .run(channelId, 'Manual.MixedCase');
 
         // 3. Export Data
         const reqExport = {
@@ -95,11 +145,13 @@ describe('Export/Import Regression Tests', () => {
         const exportedFormat = JSON.parse(zlib.gunzipSync(decryptWithPassword(exportedBuffer, TEST_EXPORT_PASSWORD)).toString('utf8'));
         expect(exportedFormat.version).toBe(2);
         expect(exportedFormat.assignment_provenance_version).toBe(1);
+        expect(exportedFormat.epg_channel_mappings).toEqual([{ provider_channel_id: channelId, epg_channel_id: 'Manual.MixedCase' }]);
 
         // 4. Import Data (Clear DB first)
         db.prepare('PRAGMA foreign_keys = OFF').run();
         try { db.prepare('DELETE FROM user_channels').run(); } catch(e) {}
         try { db.prepare('DELETE FROM user_categories').run(); } catch(e) {}
+        db.prepare('DELETE FROM epg_channel_mappings').run();
         try { db.prepare('DELETE FROM provider_channels').run(); } catch(e) {}
         db.prepare('DELETE FROM providers').run();
         db.prepare('DELETE FROM users').run();
@@ -133,6 +185,13 @@ describe('Export/Import Regression Tests', () => {
         const decryptedImportedPass = decrypt(importedProvider.password);
         expect(decryptedImportedPass).toBe(TEST_PROVIDER_PASSWORD);
         expect(importedProvider.timeshift_timezone).toBe('Europe/Berlin');
+        expect(importedProvider.use_mapped_epg_icon).toBe(1);
+        const restoredChannel = db.prepare('SELECT id, epg_channel_id FROM provider_channels WHERE provider_id = ?').get(importedProvider.id);
+        expect(restoredChannel.id).not.toBe(channelId);
+        expect(restoredChannel.epg_channel_id).toBe('provider.default');
+        expect(db.prepare('SELECT epg_channel_id FROM epg_channel_mappings WHERE provider_channel_id = ?').get(restoredChannel.id))
+            .toEqual({ epg_channel_id: 'Manual.MixedCase' });
+        db.prepare('DELETE FROM epg_channel_mappings WHERE provider_channel_id = ?').run(restoredChannel.id);
     });
 
     it('should fallback to plaintext export if decryption fails (plaintext password in DB)', () => {
@@ -372,6 +431,56 @@ describe('Export/Import Regression Tests', () => {
         expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
         expect(db.prepare('SELECT max_connections, expiry_date, allowed_countries, notes FROM users WHERE username = ?').get('legacy_defaults'))
             .toEqual({ max_connections: 0, expiry_date: null, allowed_countries: null, notes: null });
+    });
+
+    it('exports only the selected providers’ EPG mappings and targets imported channels on replay', async () => {
+        const addUser = db.prepare('INSERT INTO users (username, password) VALUES (?, ?)');
+        const selected = addUser.run('epg_export_selected', 'pass').lastInsertRowid;
+        const other = addUser.run('epg_export_other', 'pass').lastInsertRowid;
+        const addProvider = db.prepare(`
+            INSERT INTO providers (name, url, username, password, user_id) VALUES (?, 'http://example.com', 'u', ?, ?)
+        `);
+        const addChannel = db.prepare('INSERT INTO provider_channels (provider_id, remote_stream_id, name) VALUES (?, 1, ?)');
+        const mapChannel = db.prepare('INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (?, ?)');
+        const selectedChannel = addChannel.run(addProvider.run('EPG scoped', encrypt('pass'), selected).lastInsertRowid, 'Scoped').lastInsertRowid;
+        const otherChannel = addChannel.run(addProvider.run('EPG unrelated', encrypt('pass'), other).lastInsertRowid, 'Unrelated').lastInsertRowid;
+        mapChannel.run(selectedChannel, 'Selected.Guide');
+        mapChannel.run(otherChannel, 'Other.Guide');
+        const res = { status: vi.fn().mockReturnThis(), json: vi.fn(), setHeader: vi.fn(), send: vi.fn() };
+        systemController.exportData({ user: { is_admin: true }, body: { user_id: selected, password: TEST_EXPORT_PASSWORD }, query: {} }, res);
+
+        const archive = JSON.parse(zlib.gunzipSync(decryptWithPassword(res.send.mock.calls[0][0], TEST_EXPORT_PASSWORD)));
+        expect(archive.epg_channel_mappings).toEqual([{ provider_channel_id: selectedChannel, epg_channel_id: 'Selected.Guide' }]);
+        archive.epg_channel_mappings.push({ provider_channel_id: otherChannel, epg_channel_id: 'Unresolved.Reference' });
+        const buffer = encryptWithPassword(zlib.gzipSync(JSON.stringify(archive)), TEST_EXPORT_PASSWORD);
+        db.prepare('UPDATE epg_channel_mappings SET epg_channel_id = ? WHERE provider_channel_id = ?')
+            .run('Destination.Updated', selectedChannel);
+
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                fs.writeFileSync(tempFilePath, buffer);
+                const imported = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+                await systemController.importData({
+                    user: { is_admin: true }, body: { password: TEST_EXPORT_PASSWORD }, file: { path: tempFilePath }
+                }, imported);
+                expect(imported.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+            }
+            expect(db.prepare(`
+                SELECT m.provider_channel_id, m.epg_channel_id FROM epg_channel_mappings m
+                JOIN provider_channels pc ON pc.id = m.provider_channel_id WHERE pc.name = 'Scoped'
+                ORDER BY m.provider_channel_id
+            `).all()).toEqual([
+                { provider_channel_id: selectedChannel, epg_channel_id: 'Destination.Updated' },
+                { provider_channel_id: expect.any(Number), epg_channel_id: 'Selected.Guide' },
+                { provider_channel_id: expect.any(Number), epg_channel_id: 'Selected.Guide' }
+            ]);
+            expect(db.prepare('SELECT epg_channel_id FROM epg_channel_mappings WHERE provider_channel_id = ?').get(otherChannel))
+                .toEqual({ epg_channel_id: 'Other.Guide' });
+        } finally {
+            db.prepare(`DELETE FROM epg_channel_mappings WHERE provider_channel_id IN (
+                SELECT id FROM provider_channels WHERE name IN ('Scoped', 'Unrelated')
+            )`).run();
+        }
     });
 
     it('merges duplicate assignments during system import and reports unique counts', async () => {

@@ -5,7 +5,7 @@ export function migrateProviderUseMappedEpgIcon(db) {
 
     if (!columns.includes('use_mapped_epg_icon')) {
       db.exec('ALTER TABLE providers ADD COLUMN use_mapped_epg_icon INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: use_mapped_epg_icon column added to providers');
+      console.log('DB Migration: use_mapped_epg_icon column added to providers');
     }
   } catch (e) {
     console.error('Provider use_mapped_epg_icon migration error:', e);
@@ -34,7 +34,7 @@ export function migrateProviderIconCache(db) {
     db.exec('CREATE INDEX IF NOT EXISTS idx_provider_icon_cache_provider ON provider_icon_cache(provider_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_provider_icon_cache_hash ON provider_icon_cache(cache_hash)');
 
-    console.log('✅ DB Migration: provider_icon_cache table created');
+    console.log('DB Migration: provider_icon_cache table created');
   } catch (e) {
     console.error('Provider Icon Cache migration error:', e);
   }
@@ -86,7 +86,7 @@ export function migrateSeriesEpisodes(db) {
         DROP TABLE IF EXISTS provider_series_episodes;
         DROP TABLE IF EXISTS provider_series_state;
       `);
-      console.info('✅ DB Migration: series episode cache rebuilt with series-scoped keys');
+      console.info('DB Migration: series episode cache rebuilt with series-scoped keys');
     }
 
     db.exec(`
@@ -153,7 +153,7 @@ export function migrateSeriesEpisodes(db) {
         DROP TABLE series_episode_aliases;
         ALTER TABLE series_episode_aliases_new RENAME TO series_episode_aliases;
       `);
-      console.info('✅ DB Migration: series episode aliases rebuilt with cascading assignment cleanup');
+      console.info('DB Migration: series episode aliases rebuilt with cascading assignment cleanup');
     }
 
     db.exec(`
@@ -171,7 +171,7 @@ export function migrateSeriesEpisodes(db) {
     const columns = db.prepare('PRAGMA table_info(sync_configs)').all().map(column => column.name);
     if (!columns.includes('sync_series_episodes')) {
       db.exec('ALTER TABLE sync_configs ADD COLUMN sync_series_episodes INTEGER DEFAULT 1');
-      console.info('✅ DB Migration: sync_series_episodes column added to sync_configs');
+      console.info('DB Migration: sync_series_episodes column added to sync_configs');
     }
   });
 
