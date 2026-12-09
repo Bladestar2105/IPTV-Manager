@@ -20,8 +20,9 @@ import {
 } from '../services/categoryMappingService.js';
 
 function readExportSnapshot(userId) {
+  const exportAll = !userId || userId === 'all';
   let users;
-  if (userId && userId !== 'all') {
+  if (!exportAll) {
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(userId));
     if (!user) return null;
     users = [user];
@@ -42,11 +43,11 @@ function readExportSnapshot(userId) {
     epg_channel_mappings: [],
     sync_configs: []
   };
-  if (users.length === 0) return data;
-
   const userIds = users.map(user => user.id);
   const userPlaceholders = Array(userIds.length).fill('?').join(',');
-  data.providers = db.prepare(`SELECT * FROM providers WHERE user_id IN (${userPlaceholders})`).all(...userIds);
+  data.providers = exportAll
+    ? db.prepare('SELECT * FROM providers').all()
+    : db.prepare(`SELECT * FROM providers WHERE user_id IN (${userPlaceholders})`).all(...userIds);
 
   const providerIds = data.providers.map(provider => provider.id);
   if (providerIds.length > 0) {
@@ -62,6 +63,7 @@ function readExportSnapshot(userId) {
     data.sync_configs = db.prepare(`SELECT * FROM sync_configs WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
   }
 
+  if (users.length === 0) return data;
   data.categories = db.prepare(`SELECT * FROM user_categories WHERE user_id IN (${userPlaceholders})`).all(...userIds);
   const userChannels = db.prepare(`
     SELECT uc.*
@@ -350,8 +352,8 @@ export const importData = async (req, res) => {
       `);
 
       for (const p of importData.providers || []) {
-        const newUserId = userIdMap.get(p.user_id);
-        if (!newUserId) continue;
+        const newUserId = p.user_id === null ? null : userIdMap.get(p.user_id);
+        if (newUserId === undefined) continue;
 
         const newPassword = encrypt(p.password);
 
