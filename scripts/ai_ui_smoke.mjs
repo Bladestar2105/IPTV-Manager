@@ -348,6 +348,7 @@ try {
   assert(localFeedback.y >= runButton.y && localFeedback.y - runButton.y < 160, 'progress is beside the job controls, not only at the top of the page');
   delayJobCreation = false; releaseJobCreation();
   await page.waitForFunction(() => document.getElementById('ai-work-status').dataset.i18n === 'ai_running');
+  assert.equal(await page.locator('#ai-run').isDisabled(), true, 'a running job cannot accept a second submission');
   assert.match(await page.locator('#ai-work-progress').innerText(), /Processing list/);
   assert.match(await page.locator('#ai-work-progress').innerText(), /Analyzed items: 100 \/ 2000/);
   assert.match(await page.locator('#ai-work-progress').innerText(), /Elapsed: 45 s/);
@@ -491,7 +492,8 @@ try {
     for (const id of ['connection', 'feature', 'user', 'channel-ids', 'new-search', 'save-policy', 'save-preference', 'delete-connection', 'clear-history', 'discover', 'test', 'finish']) {
       assert.equal(await page.locator(`#ai-${id}`).isDisabled(), true, `${id} waits for cancellation acknowledgement`);
     }
-    await page.locator('#ai-run').click();
+    assert.equal(await page.locator('#ai-run').isDisabled(), true, 'the run button stays disabled during cancellation');
+    await page.locator('#ai-run').evaluate(button => button.click());
     assert.equal(requests.filter(request => request.path === '/jobs' && request.method === 'POST').length, posts, 'pending cancellation must not permit another job');
     await Promise.all([page.waitForResponse(response => response.url().endsWith(cancelGate.path)), Promise.resolve().then(() => cancelGate.release())]);
     await page.waitForFunction(() => !document.getElementById('ai-cancel').disabled);
@@ -517,6 +519,7 @@ try {
   cancelNext = false; pollErrorOnce = true;
   await page.locator('#ai-run').click();
   await page.locator('#ai-refresh-job').waitFor({state: 'visible'});
+  assert.equal(await page.locator('#ai-run').isDisabled(), true, 'retrying status must keep the original job active');
   const retryJob = `/jobs/j${jobCount}`;
   const postsBeforeRetry = requests.filter(r => r.path === '/jobs' && r.method === 'POST').length;
   await page.locator('#ai-refresh-job').click();
