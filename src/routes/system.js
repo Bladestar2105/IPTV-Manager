@@ -11,6 +11,7 @@ router.post('/settings', authenticateToken, systemController.updateSettings);
 
 router.get('/client-logs', authenticateToken, systemController.getClientLogs);
 router.post('/client-logs', clientLogLimiter, systemController.createClientLog);
+router.post('/client-logs/search', authenticateToken, systemController.searchClientLogs);
 router.delete('/client-logs', authenticateToken, systemController.deleteClientLogs);
 
 router.get('/security/logs', authenticateToken, systemController.getSecurityLogs);
