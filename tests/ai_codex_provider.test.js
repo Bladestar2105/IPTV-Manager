@@ -569,7 +569,9 @@ describe('personal ChatGPT sign-in', () => {
         expect(record.encrypted_blob).not.toContain('synthetic-access-token');
         expect(record.account_label).toBe('p***********@example.org');
         expect(record.auth_method).toBe('chatgpt');
-        // The sealed copy is the only one that survives the runtime.
+        // Completion publishes the encrypted credential. The child can still write
+        // until it exits, so check the disk after teardown releases the identity.
+        await until(() => runtime.runtimeState('user:1', connection.id) === null);
         expect(fs.existsSync(credentials.identityPaths('user:1', connection.id).authFile)).toBe(false);
         const dump = fs.readFileSync(path.join(dataDir, 'db.sqlite'), 'latin1');
         expect(dump).not.toContain('synthetic-access-token');

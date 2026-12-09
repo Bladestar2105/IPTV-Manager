@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import request from 'supertest';
+import { suiteClient } from '../fixtures/suiteClient.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'iptv-client-log-search-'));
 const previousDataDir = process.env.DATA_DIR;
@@ -11,6 +11,7 @@ const { default: db, initDb } = await import('../../src/database/db.js');
 const { default: epgDb } = await import('../../src/database/epgDb.js');
 const { generateToken } = await import('../../src/services/authService.js');
 const { default: app } = await import('../../src/app.js');
+const client = suiteClient(app);
 const endpoint = '/api/client-logs/search';
 let adminToken;
 let userToken;
@@ -36,10 +37,10 @@ afterAll(() => {
 });
 
 const latestId = () => db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM client_logs').get().id;
-const search = (filters = {}) => request(app).post(endpoint).auth(adminToken, { type: 'bearer' }).send(filters);
+const search = (filters = {}) => client.post(endpoint).auth(adminToken, { type: 'bearer' }).send(filters);
 
 it('masks known URL credentials in incoming client fields before truncation', async () => {
-  await request(app).post('/api/client-logs').send({
+  await client.post('/api/client-logs').send({
     message: 'Failed https://name:private@' + 'x'.repeat(510) + '@provider.test/feed',
     stack: 'at /live/name/private/1.ts?token=private',
     user_agent: 'test?password=private'
@@ -52,8 +53,8 @@ it('masks known URL credentials in incoming client fields before truncation', as
 });
 
 it('allows only administrators to search client logs', async () => {
-  await request(app).post(endpoint).send({}).expect(401);
-  await request(app).post(endpoint).auth(userToken, { type: 'bearer' }).send({}).expect(403);
+  await client.post(endpoint).send({}).expect(401);
+  await client.post(endpoint).auth(userToken, { type: 'bearer' }).send({}).expect(403);
   await search().expect(200, { logs: [], snapshot: latestId(), hasMore: false });
 });
 
@@ -141,7 +142,7 @@ it.each([
 it.each([endpoint, '/api/login'])('rejects malformed JSON at %s without logging or echoing private input', async path => {
   const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    await request(app).post(path).auth(adminToken, { type: 'bearer' }).type('json')
+    await client.post(path).auth(adminToken, { type: 'bearer' }).type('json')
       .send('{"password":PrivateFixture}').expect(400, { error: 'Invalid JSON' });
     expect(logError).not.toHaveBeenCalled();
   } finally {
@@ -151,15 +152,15 @@ it.each([endpoint, '/api/login'])('rejects malformed JSON at %s without logging 
 
 it('preserves public ingestion and the legacy admin raw log list and deletion', async () => {
   const rawEndpoint = '/api/client-logs';
-  await request(app).post(rawEndpoint).send({ level: 'warn', message: 'Saved', stack: '', user_agent: 'Browser' })
+  await client.post(rawEndpoint).send({ level: 'warn', message: 'Saved', stack: '', user_agent: 'Browser' })
     .expect(200, { success: true });
-  await request(app).get(rawEndpoint).auth(userToken, { type: 'bearer' }).expect(403);
-  const { body } = await request(app).get(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200);
+  await client.get(rawEndpoint).auth(userToken, { type: 'bearer' }).expect(403);
+  const { body } = await client.get(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200);
   expect(body).toEqual([{ level: 'warn', message: 'Saved', stack: '', user_agent: 'Browser', id: expect.any(Number), timestamp: expect.any(Number) }]);
   const grouped = (await search().expect(200)).body;
   expect(grouped.logs[0]).toMatchObject({ message: 'Saved', count: 1 });
-  await request(app).delete(rawEndpoint).auth(userToken, { type: 'bearer' }).expect(403);
-  await request(app).delete(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200, { success: true });
-  await request(app).get(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200, []);
+  await client.delete(rawEndpoint).auth(userToken, { type: 'bearer' }).expect(403);
+  await client.delete(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200, { success: true });
+  await client.get(rawEndpoint).auth(adminToken, { type: 'bearer' }).expect(200, []);
   await search().expect(200, { logs: [], snapshot: latestId(), hasMore: false });
 });

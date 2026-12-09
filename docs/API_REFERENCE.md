@@ -61,8 +61,8 @@ See [setup, data boundaries and limits](AI_INTEGRATION.md).
 | POST | `/api/ai/changes/:id/undo` | Conditionally restore only the recorded changed fields. |
 | GET / POST | `/api/ai/rules` | List personal rules (`user_id` for administrators) or save a rule from an applied rename. |
 | PUT / DELETE | `/api/ai/rules/:id` | Update/enable or delete a confirmed literal rule. Name and enabled-state updates survive history expiry; transformation changes require an available applied rename. |
-| GET / DELETE | `/api/ai/conversations/:id` | Read structured search criteria or delete a conversation. |
-| POST | `/api/ai/conversations/:id/messages` | Enqueue a search follow-up for the stored target user. |
+| GET / DELETE | `/api/ai/conversations/:id` | Read a search or list conversation with current feature permission. Owners can still delete it after feature access is revoked. |
+| POST | `/api/ai/conversations/:id/messages` | Enqueue a follow-up using the stored feature and target user. |
 | GET | `/api/ai/enrichments/:id` | Read the marked derived description and its current original. |
 | GET | `/api/ai/channels/:id/programs` | Select an authorized EPG description for a provider channel; optional `user_id`/`timezone`, up to 100 programs in the next 24 hours, no model request. |
 | GET | `/api/ai/usage` | Up to 200 recent request records, token counts and explicit unknown prices. |
@@ -82,6 +82,17 @@ address.
 Model selection requires a successful compatibility test. Shared-connection
 users cannot edit, discover or test the owner's connection or retrieve its key.
 Server policy defaults to disabled, and each user must opt in separately.
+
+For administrators, `GET /api/ai/settings` also returns `system_prompt` (the
+effective editable text), `default_system_prompt`, and `system_prompt_max_length`
+(`4000`). These fields and custom text are omitted from normal-user responses.
+Administrator `PUT /api/ai/settings` accepts optional plain-text `system_prompt`:
+omission preserves it, and blank/whitespace-only text resets the default. Values
+longer than 4,000 characters, non-strings, and control characters other than tab,
+CR and LF are rejected with `AI_INVALID_INPUT`; text is never truncated. Derived
+default/limit fields are read-only and are not persisted. The UI reset button
+requires an explicit Save. Fixed trust/data, JSON, confirmation, authorization,
+quota and server-validation rules remain mandatory for customized prompts.
 
 Proposal Apply and rule POST/PUT operations do not require an available model
 connection or tested model. They make no provider request and retain current
@@ -152,9 +163,60 @@ including unselected actions. Invalid legacy proposals fail before any mutation.
 EPG mappings require `feature: "epg"`, current EPG permission and source evidence;
 list/cleanup cannot carry them. Feature revocation after preview rejects Apply.
 
-`full_list:true` raises the bounded page size. Follow `coverage.next_offset`
-with `offset`; retain the reported partial status until the requested scope has
-actually been examined. Search accepts `conversation_id` and explicit `filters`
+For a prompted `list` request, one bounded planning call derives literal topic,
+channel-brand and language/name clues. The server searches the authorized
+catalog locally before limiting candidates. General edits without retrieval
+filters can include the entire authorized scope within the review limits. The selection is based on naming clues, not verified audio
+language, broadcasts or an exhaustive semantic classification.
+`list` results include `selection`, `list_request` and `conversation_id`.
+Send that conversation ID with a refinement and repeat the original explicit
+scope (category, channel IDs and selected overrides). A changed scope requires
+a new task without the conversation ID. Search and list conversations
+are separate, user-bound states. A refinement creates a fresh proposal and
+does not apply or merge a previous one.
+For a list continuation with an empty `prompt`, the saved request and validated
+selection are reused without another planning call. Ownership, explicit scope,
+source references and current catalog authorization are rechecked.
+Selection may include validated inclusive `year_from` / `year_to` movie bounds;
+legacy selections without them remain valid. Dates come from valid provider
+metadata or an unambiguous original-title year, with provenance. Relevant movie
+items include `release_year`, `year_source`, `provider_rating` and `rating_source`.
+Ratings are provider-supplied, not verified IMDb values. Metadata used by a
+proposal is checked again on result/proposal reads and Apply.
+
+List candidate review is bounded to 240 rows by default, or up to 2,000 with
+`full_list:true`. The remaining owner/connection/function call budget further
+limits candidate review to 80 candidates per remaining call for a new thematic
+category, or 40 for a general editing plan. If the matching set exceeds this bound,
+`coverage.requires_narrowing:true` reports the matching `total`, the
+`candidate_limit` and zero `processed` rows. No candidate-review calls or
+partial proposal are made; refine the request or explicitly raise the limit.
+`review_limit` reports the configured 240/2,000 limit,
+`expanded_candidate_limit` reports the expanded limit allowed by the remaining
+budget, `required_review_calls` reports the number of candidate-review calls,
+and `budget_limited` distinguishes inadequate hourly capacity from the configured
+candidate limit. Cached continuations blocked by either limit make no model call.
+Planned lists do not offer automatic next-page inference. Local retrieval has
+no model-token cost; the planning and candidate-review requests consume the
+existing connection budget and may incur provider usage.
+New thematic category plans use a compact selected-ID answer and server-built
+category/assignment actions. Only sources owned by the target user are eligible
+for new assignments. For these plans, `coverage.skipped_shared` counts matching
+shared rows excluded before candidate and budget checks. Other list edits retain
+the full action contract and can still edit existing authorized assignments.
+Loaded requests for both paths are partitioned to fit message limits before any
+review call. Unusually long escaped labels or custom instructions can increase
+`required_review_calls`. Counts for a set not yet loaded are an estimate.
+Planned lists retain at most 2,000 characters of accumulated instruction. An invalid or oversized selection
+fails validation rather than widening scope or replaying requests.
+Stored proposals and Apply confirmations accept at most 4,000 actions, including
+category creation. Repeated identical assignments to the same destination are
+combined during planned-list aggregation; conflicting edits remain invalid.
+
+For other paged features, `full_list:true` raises the bounded page size.
+Follow `coverage.next_offset` with `offset`; retain the reported partial status
+until the requested scope has actually been examined.
+Search accepts `conversation_id` and explicit `filters`
 patches with `query`, `type`, `genre`, `language`, `region`, `start`, `end`,
 `max_duration` and `interests`. Null/empty values remove a filter. Program times
 must have an explicit UTC offset; time windows are bounded to 14 days. Text
