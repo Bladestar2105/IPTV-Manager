@@ -221,6 +221,40 @@ describe('sync authorization inside the SQLite writer transaction', () => {
 
 describe('provider configuration during a catalog download', () => {
   it.each([
+    ['disabled', 'UPDATE sync_configs SET enabled = 0'],
+    ['removed', 'DELETE FROM sync_configs'],
+    ['replaced', 'UPDATE sync_configs SET id = 2'],
+  ])('discards a scheduled download if the schedule was %s', async (_change, sql) => {
+    db.exec('UPDATE providers SET user_id = 1 WHERE id = 7');
+    const before = localState();
+    download.pause = async () => { db.exec(sql); };
+    const result = await performSync(7, 1, { mode: 'scheduled' });
+    expect(result.status).toBe('skipped');
+    expect(localState()).toEqual(before);
+    expect(db.prepare('SELECT id FROM sync_configs WHERE last_sync <> 111 OR next_sync <> 222').all()).toEqual([]);
+    expect(db.prepare('SELECT status FROM sync_logs').all()).toEqual([]);
+  });
+
+  it('still permits a manual sync with the schedule disabled', async () => {
+    db.exec('UPDATE sync_configs SET enabled = 0');
+    expect((await performSync(7, 1, { mode: 'manual', actor })).status).toBe('success');
+  });
+
+  it('reports only committed changes when a late assignment write rolls the catalog back', async () => {
+    const before = localState();
+    db.exec(`CREATE TEMP TRIGGER fail_assignment BEFORE INSERT ON user_channels
+      BEGIN SELECT RAISE(ABORT, 'assignment write failed'); END`);
+    try {
+      const result = await performSync(7, 1, { mode: 'scheduled' });
+      expect(result.errorMessage).toContain('assignment write failed');
+      expect(localState()).toEqual(before);
+      expect(result).toMatchObject({ status: 'error', channelsAdded: 0, channelsUpdated: 0, categoriesAdded: 0 });
+      expect(db.prepare('SELECT status, channels_added, channels_updated, categories_added FROM sync_logs').all())
+        .toEqual([{ status: 'error', channels_added: 0, channels_updated: 0, categories_added: 0 }]);
+    } finally { db.exec('DROP TRIGGER fail_assignment'); }
+  });
+
+  it.each([
     ['url', 'http://new-panel.example'], ['username', 'new-account'], ['password', 'new-secret'],
     ['user_agent', 'NewAgent/1.0'], ['backup_urls', '["http://backup.example"]'],
   ])('does not publish the old snapshot after changing %s with the same owner', async (column, value) => {

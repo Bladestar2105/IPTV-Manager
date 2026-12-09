@@ -23,10 +23,11 @@ vi.mock('../src/config/constants.js', async () => {
 
 import app from '../src/app.js';
 import db, { initDb } from '../src/database/db.js';
-import epgDb from '../src/database/epgDb.js';
+import epgDb, { initEpgDb } from '../src/database/epgDb.js';
 import { encrypt } from '../src/utils/crypto.js';
 import { providerSourceKey } from '../src/utils/helpers.js';
-import { tokenCache } from '../src/services/authService.js';
+import { generateToken, tokenCache } from '../src/services/authService.js';
+import { decryptClientGrant } from './helpers/clientResourceGrant.js';
 
 const fixture = JSON.parse(
   fs.readFileSync(new URL('./fixtures/protocol-parity.json', import.meta.url), 'utf8'),
@@ -249,5 +250,52 @@ describe('real protocol output parity', () => {
     ]));
     expect(playlistText).not.toContain('upstream-pass');
     expect(playlistText).not.toContain('foreign-pass');
+  });
+
+  it('uses one opaque guide ID across playback protocols and retains the original ID inside the artwork grant', async () => {
+    initEpgDb();
+    const raw = 'https://private-guide.test/feed?token=hidden';
+    const now = Math.floor(Date.now() / 1000);
+    const channel = db.prepare('SELECT id FROM provider_channels WHERE provider_id=? AND remote_stream_id=42').get(providerId);
+    db.prepare('INSERT INTO epg_channel_mappings(provider_channel_id,epg_channel_id) VALUES (?,?)').run(channel.id, raw);
+    epgDb.prepare("INSERT INTO epg_channels(id,name,source_type,source_id) VALUES (?,'News','provider',?)").run(raw, providerId);
+    epgDb.prepare("INSERT INTO epg_programs(channel_id,source_type,source_id,start,stop,title) VALUES (?,'provider',?,?,?,'Now')")
+      .run(raw, providerId, now - 60, now + 3600);
+
+    const get = async (path, params = {}) => {
+      const response = await request(app).get(path).query({ ...credentials, ...params }).expect(200);
+      const text = response.text ?? response.body.toString('utf8');
+      expect(text).not.toContain('private-guide.test');
+      return response.type === 'application/json' ? response.body : text;
+    };
+    try {
+      const live = await get('/player_api.php', { action: 'get_live_streams' });
+      const { stream_id, epg_channel_id: id } = live.find(row => row.name === 'Fixture News');
+      expect(id).toMatch(/^mgr-epg-[a-f0-9]{64}$/);
+      expect(live.find(row => row.name === 'Fixture News duplicate').epg_channel_id).toBe('fixture.same');
+      const guide = await get('/player_api.php', { action: 'get_short_epg', stream_id });
+      expect(guide.epg_listings[0]).toMatchObject({ epg_id: id, channel_id: id });
+      for (const path of ['/get.php', '/api/player/playlist']) {
+        expect(await get(path, { type: 'm3u_plus' })).toContain(`tvg-id="${id}"`);
+      }
+      expect((await get('/api/player/channels.json')).find(row => row.name === 'Fixture News').epg_id).toBe(id);
+      const xml = await get('/xmltv.php');
+      expect(xml).toContain(`<channel id="${id}">`);
+      expect(xml).toContain(`channel="${id}">`);
+      expect(await decryptClientGrant(xml.match(/<icon src="([^"]+)"/)[1])).toMatchObject({ epgChannelId: raw });
+      expect((await get('/api/epg/schedule'))[id][0].title).toBe('Now');
+      const jwt = generateToken(db.prepare('SELECT * FROM users WHERE id=?').get(userId));
+      const current = await request(app).get('/api/epg/now').auth(jwt, { type: 'bearer' }).expect(200);
+      expect(Object.keys(current.body)).toEqual([id]);
+
+      const cookie = `mac=${encodeURIComponent(mac)}`;
+      const handshake = await request(app).get('/server/load.php').set('Cookie', cookie).query({ type: 'stb', action: 'handshake' });
+      const stalker = await request(app).get('/server/load.php').set('Cookie', cookie)
+        .set('Authorization', `Bearer ${handshake.body.js.token}`).query({ type: 'itv', action: 'get_ordered_list', category: 10 });
+      expect(stalker.body.js.data[0].xmltv_id).toBe(id);
+    } finally {
+      db.prepare('DELETE FROM epg_channel_mappings WHERE provider_channel_id=?').run(channel.id);
+      epgDb.prepare('DELETE FROM epg_channels WHERE id=?').run(raw);
+    }
   });
 });

@@ -61,8 +61,8 @@ See [setup, data boundaries and limits](AI_INTEGRATION.md).
 | POST | `/api/ai/changes/:id/undo` | Conditionally restore only the recorded changed fields. |
 | GET / POST | `/api/ai/rules` | List personal rules (`user_id` for administrators) or save a rule from an applied rename. |
 | PUT / DELETE | `/api/ai/rules/:id` | Update/enable or delete a confirmed literal rule. Name and enabled-state updates survive history expiry; transformation changes require an available applied rename. |
-| GET / DELETE | `/api/ai/conversations/:id` | Read structured search criteria or delete a conversation. |
-| POST | `/api/ai/conversations/:id/messages` | Enqueue a search follow-up for the stored target user. |
+| GET / DELETE | `/api/ai/conversations/:id` | Read a search or list conversation with current feature permission. Owners can still delete it after feature access is revoked. |
+| POST | `/api/ai/conversations/:id/messages` | Enqueue a follow-up using the stored feature and target user. |
 | GET | `/api/ai/enrichments/:id` | Read the marked derived description and its current original. |
 | GET | `/api/ai/channels/:id/programs` | Select an authorized EPG description for a provider channel; optional `user_id`/`timezone`, up to 100 programs in the next 24 hours, no model request. |
 | GET | `/api/ai/usage` | Up to 200 recent request records, token counts and explicit unknown prices. |
@@ -82,6 +82,17 @@ address.
 Model selection requires a successful compatibility test. Shared-connection
 users cannot edit, discover or test the owner's connection or retrieve its key.
 Server policy defaults to disabled, and each user must opt in separately.
+
+For administrators, `GET /api/ai/settings` also returns `system_prompt` (the
+effective editable text), `default_system_prompt`, and `system_prompt_max_length`
+(`4000`). These fields and custom text are omitted from normal-user responses.
+Administrator `PUT /api/ai/settings` accepts optional plain-text `system_prompt`:
+omission preserves it, and blank/whitespace-only text resets the default. Values
+longer than 4,000 characters, non-strings, and control characters other than tab,
+CR and LF are rejected with `AI_INVALID_INPUT`; text is never truncated. Derived
+default/limit fields are read-only and are not persisted. The UI reset button
+requires an explicit Save. Fixed trust/data, JSON, confirmation, authorization,
+quota and server-validation rules remain mandatory for customized prompts.
 
 Proposal Apply and rule POST/PUT operations do not require an available model
 connection or tested model. They make no provider request and retain current
@@ -152,9 +163,60 @@ including unselected actions. Invalid legacy proposals fail before any mutation.
 EPG mappings require `feature: "epg"`, current EPG permission and source evidence;
 list/cleanup cannot carry them. Feature revocation after preview rejects Apply.
 
-`full_list:true` raises the bounded page size. Follow `coverage.next_offset`
-with `offset`; retain the reported partial status until the requested scope has
-actually been examined. Search accepts `conversation_id` and explicit `filters`
+For a prompted `list` request, one bounded planning call derives literal topic,
+channel-brand and language/name clues. The server searches the authorized
+catalog locally before limiting candidates. General edits without retrieval
+filters can include the entire authorized scope within the review limits. The selection is based on naming clues, not verified audio
+language, broadcasts or an exhaustive semantic classification.
+`list` results include `selection`, `list_request` and `conversation_id`.
+Send that conversation ID with a refinement and repeat the original explicit
+scope (category, channel IDs and selected overrides). A changed scope requires
+a new task without the conversation ID. Search and list conversations
+are separate, user-bound states. A refinement creates a fresh proposal and
+does not apply or merge a previous one.
+For a list continuation with an empty `prompt`, the saved request and validated
+selection are reused without another planning call. Ownership, explicit scope,
+source references and current catalog authorization are rechecked.
+Selection may include validated inclusive `year_from` / `year_to` movie bounds;
+legacy selections without them remain valid. Dates come from valid provider
+metadata or an unambiguous original-title year, with provenance. Relevant movie
+items include `release_year`, `year_source`, `provider_rating` and `rating_source`.
+Ratings are provider-supplied, not verified IMDb values. Metadata used by a
+proposal is checked again on result/proposal reads and Apply.
+
+List candidate review is bounded to 240 rows by default, or up to 2,000 with
+`full_list:true`. The remaining owner/connection/function call budget further
+limits candidate review to 80 candidates per remaining call for a new thematic
+category, or 40 for a general editing plan. If the matching set exceeds this bound,
+`coverage.requires_narrowing:true` reports the matching `total`, the
+`candidate_limit` and zero `processed` rows. No candidate-review calls or
+partial proposal are made; refine the request or explicitly raise the limit.
+`review_limit` reports the configured 240/2,000 limit,
+`expanded_candidate_limit` reports the expanded limit allowed by the remaining
+budget, `required_review_calls` reports the number of candidate-review calls,
+and `budget_limited` distinguishes inadequate hourly capacity from the configured
+candidate limit. Cached continuations blocked by either limit make no model call.
+Planned lists do not offer automatic next-page inference. Local retrieval has
+no model-token cost; the planning and candidate-review requests consume the
+existing connection budget and may incur provider usage.
+New thematic category plans use a compact selected-ID answer and server-built
+category/assignment actions. Only sources owned by the target user are eligible
+for new assignments. For these plans, `coverage.skipped_shared` counts matching
+shared rows excluded before candidate and budget checks. Other list edits retain
+the full action contract and can still edit existing authorized assignments.
+Loaded requests for both paths are partitioned to fit message limits before any
+review call. Unusually long escaped labels or custom instructions can increase
+`required_review_calls`. Counts for a set not yet loaded are an estimate.
+Planned lists retain at most 2,000 characters of accumulated instruction. An invalid or oversized selection
+fails validation rather than widening scope or replaying requests.
+Stored proposals and Apply confirmations accept at most 4,000 actions, including
+category creation. Repeated identical assignments to the same destination are
+combined during planned-list aggregation; conflicting edits remain invalid.
+
+For other paged features, `full_list:true` raises the bounded page size.
+Follow `coverage.next_offset` with `offset`; retain the reported partial status
+until the requested scope has actually been examined.
+Search accepts `conversation_id` and explicit `filters`
 patches with `query`, `type`, `genre`, `language`, `region`, `start`, `end`,
 `max_duration` and `interests`. Null/empty values remove a filter. Program times
 must have an explicit UTC offset; time windows are bounded to 14 days. Text
@@ -322,6 +384,10 @@ authoritative empty snapshot permits cleanup. Failed, invalid, or incomplete
 responses do not advance the empty-snapshot counter. A provider with no local
 rows may accept an empty catalog immediately.
 
+If several media types share a remote ID, the existing type keeps that ID
+until its removal is confirmed. A replacement of a different type gets a new
+internal channel ID. It cannot inherit the old channel's assignments or grants.
+
 `POST /api/providers/bulk-url` is admin-only. It replaces matching provider
 base URLs across all users, for example `from_url: "http://provider1.com"` to
 `to_url: "http://provider2.com"`. Default provider EPG URLs under
@@ -406,12 +472,27 @@ assignment ID do not depend on source row order.
 - `POST /api/mapping/suggest`
 - `POST /api/mapping/auto`
 
+`GET /api/epg/now` covers the shared guide catalog. If several configured feeds
+have a current programme for one ID, custom feeds take precedence and the
+lowest source ID breaks ties.
+
 `GET /api/epg/schedule` is scoped to the authenticated user's visible channels
 and, for share guests, to the share's allowed channel list. The web player uses
 this endpoint for timeline data after rendering the channel list.
 
-`DELETE /api/epg-sources/:id` takes the same source lock as a refresh. It returns
-HTTP 409 when the lock is held or unavailable. Retry once the refresh finishes.
+Some upstream feeds use URLs as channel IDs. Playlists, guide responses and
+non-admin mapping views replace IDs containing `//` with a stable
+`mgr-epg-` alias. IDs that already match the reserved alias format also get
+an alias. Ordinary IDs stay unchanged. Non-admin manual mapping resolves the
+alias to the original guide ID. Admin management views and stored mappings
+keep the originals. Refresh playlists together with guide data after upgrading
+or rotating the installation encryption key.
+
+Removing a guide source, provider, or provider owner also removes the affected
+guide data. A conflicting guide refresh returns HTTP `409`. Retry after it
+finishes. Clearing all guide data preserves manual mappings and resets both
+provider and custom refresh schedules. Pending archive responses from before
+the clear are discarded.
 
 `POST /api/mapping/auto` accepts `background: true` and returns a `job_id`.
 Poll `GET /api/mapping/jobs/:id` for `status`, `progress`, and `matched`.
@@ -491,11 +572,38 @@ are deterministic; authorization is recalculated fail-closed. The optional
 - `POST /api/settings`
 - `GET /api/client-logs`
 - `POST /api/client-logs`
+- `POST /api/client-logs/search`
 - `DELETE /api/client-logs`
 
 `POST /api/client-logs` accepts unauthenticated client log submissions and is
-protected by the client-log rate limiter. `GET` and `DELETE` require an admin
-JWT.
+protected by the client-log rate limiter. New entries mask recognized URL
+credentials before truncation. Existing entries are unchanged. Avoid sending
+secrets in free text. The raw list, grouped search and deletion require an
+admin JWT.
+
+`POST /api/client-logs/search` reads retained logs without changing them. Send
+a JSON object with optional fields. Use an empty object to search all logs.
+The dashboard interprets the date filters in local time and includes the
+entire final minute. Clearing the log deletes all entries, including any
+hidden by the active filters.
+
+- `level` accepts `debug`, `info`, `warn`, or `error`.
+- `from` and `to` are inclusive nonnegative Unix timestamps in whole seconds.
+- `search` matches literal, Unicode case-insensitive text in the message,
+  stack, or browser user agent. It accepts up to 1000 UTF-16 code units.
+- `offset` skips this many groups and defaults to `0`.
+- `limit` is an integer from `1` to `100` and defaults to `50`.
+
+The response contains `logs`, `hasMore`, and `snapshot`. Pass the same
+nonnegative integer `snapshot` on subsequent pages to exclude newer inserts.
+Deleted or expired rows disappear immediately. Omit it to refresh the results.
+
+Each group contains `level`, `message`, `stack`, `user_agent`, `count`,
+`first_seen`, and `last_seen`. The filters apply to individual entries before grouping. Groups use exact matches
+on `level`, `message`, and `stack`, treating a missing stack as empty.
+`first_seen` and `last_seen` are Unix timestamps in seconds. The user agent
+comes from the latest matching entry. Groups are ordered by `last_seen` with
+newest first. When timestamps match, the higher entry ID sorts first.
 
 - `GET /api/security/logs`
 - `DELETE /api/security/logs`
@@ -517,6 +625,11 @@ JWT.
 checks permissions before reading the multipart upload. It expects a `file`
 field and a `password` field. An unexpected file field returns HTTP `400`
 with `{"error":"Unexpected field"}`.
+
+A full export includes providers without an owner, even on a system with no
+regular users. A single-user export only includes that user's providers.
+Import preserves an explicitly unowned provider and rechecks assignment
+permissions against the destination's cross-owner policy.
 
 Export archives include EPG channel overrides for the provider channels they
 contain. A single-user export includes overrides for that user's providers.
@@ -613,6 +726,12 @@ dates, Unix seconds or Unix milliseconds; an unset expiry means unlimited.
 - `DELETE /api/shares/:token`
 - `GET /share/:slug`
 
+Share creation and updates accept optional `start_time` and `end_time` as ISO
+dates, ISO timestamps, or numeric Unix milliseconds. Use a timezone offset
+for unambiguous times. Omitted, null, and empty values leave that side open.
+Bounds are inclusive and stored in seconds. Invalid dates, reversed intervals,
+and bounds within Unix second zero return HTTP `400` without saving changes.
+
 New short-link slugs keep a readable name prefix and add a cryptographically
 random suffix. Existing stored slugs remain valid. Public slugs and share
 management tokens are treated as bearer credentials and redacted from request
@@ -630,9 +749,11 @@ Client-facing artwork URLs in Xtream, M3U, player JSON, XMLTV and Stalker/MAG
 responses hide provider and unknown CDN URLs behind absolute Manager URLs.
 Public metadata/artwork links on YouTube (including youtu.be/ytimg), IMDb
 (including m.media-amazon.com), TMDB and TVDB may remain direct. This explicit
-policy is centralized in `src/utils/clientResourcePolicy.js`; unknown hosts,
+policy is centralized in `src/utils/clientResourcePolicy.js`. Unknown hosts,
 credential-bearing URLs and DRM license endpoints remain proxied. YouTube
 trailers are deliberately direct and are not cached by Manager.
+When a private URL appears inside descriptive metadata, the client receives
+`[redacted]` in its place. Approved public metadata links can remain in the text.
 Public exceptions also require credential-free effective request headers and
 path/query/fragment data without embedded provider URLs or secrets. Restricted WebUI
 catalog, category and EPG mapping responses follow the same artwork policy;
@@ -794,6 +915,10 @@ administrative import/export remain management data, not client playback URLs.
 
 ## Xtream and Player Compatibility
 
+Failed password checks count toward login protection even when a token was
+also supplied. Token-based player paths use reserved credential placeholders
+so expired playback tokens do not generate repeated password failures.
+
 The authentication response is also available through `action=get_profile` and
 `action=get_server_info`. `user_info.exp_date` is a Unix-seconds string or `null`
 for unlimited accounts. `server_info` uses the request's public host, port and
@@ -870,6 +995,27 @@ programs are returned by default. An explicit positive `limit` limits programs
 per channel to the client's requested count, without a server-side maximum.
 
 `xmltv.php` returns the XMLTV guide for the authenticated account or share.
+When feeds reuse an XML ID, the export chooses one channel and logo. It prefers
+a feed with current or upcoming programmes, then retained history, then an
+empty listing. Within each tier it prefers the assigned channel's own provider
+for native IDs, then a custom source, then another provider. The lowest source
+ID breaks remaining ties. Existing manual mappings identify a channel by XML
+ID only.
+
+The web schedule also selects one primary feed per XML ID. Stream-specific
+Xtream and Stalker responses can select a feed separately for each assignment.
+With catch-up enabled, completed programmes inside the authorized channel's
+archive window can fill gaps. New archive lookups are stored per provider
+channel and guide ID. When several different channels share one XML ID, the
+combined guide omits ambiguous archive supplements. Stream-specific requests
+can still use their own history.
+
+Older versions mixed downloaded archive entries and imported guide history.
+The upgrade keeps the stored rows until normal expiry. Completed provider
+entries of uncertain origin are excluded because they cannot be reliably
+assigned to a channel. History may be shorter until the next guide import or
+archive lookup. Programmes no longer supplied upstream may remain unavailable.
+
 Send `Accept-Encoding: gzip` or use the Manager extension `?gzip=1` to request
 gzip. Manager generates the requested representation in a temporary file before
 sending headers, so large guides may take time to prepare. The `SQLITE_TMPDIR`
@@ -945,6 +1091,7 @@ repopulates it with series-scoped keys.
 - `GET /series/:username/:password/:episode_id.:ext?tracks=true`
 - `GET /timeshift/:username/:password/:duration/:start/:stream_id.ts`
 - `GET /timeshift/:username/:password/:duration/:start/:stream_id.m3u8`
+- `GET /timeshift/:username/:password/:duration/:start/:stream_id.mp4`
 - `GET /live/mpd/token/auth/:stream_id/*`
 - `GET /live/token/auth/:stream_id.ts`
 - `GET /live/token/auth/:stream_id.m3u8`
@@ -959,6 +1106,21 @@ repopulates it with series-scoped keys.
 - `GET /series/token/auth/:episode_id.:ext?subtitle_track=<index>&subtitle_format=vtt`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.ts`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.m3u8`
+- `GET /timeshift/token/auth/:duration/:start/:stream_id.mp4`
+
+For live and timeshift playback, request `.mp4` for fragmented MP4 or
+`.ts?transcode=true` for MPEG-TS with AAC audio. Both require a working
+MPEG-TS source from the provider. A live HLS channel can use its equivalent
+TS source when available. HLS-only and DASH manifests are outside this path.
+Timeshift retains the same authorization and archive checks.
+
+Add `audio_stereo=true` to an audio transcode (including a movie or episode
+with `transcode=true` or an explicit `audio_track`) for AAC-LC stereo at
+48 kHz. Live and timeshift stereo conversion selects the first video and
+audio tracks. An explicit VOD audio selection takes priority. This flag alone
+does not start transcoding. Other clients keep their
+existing channel layout by default. Video is copied, so the player still needs
+support for the original video codec.
 
 Server-side track probes, subtitle extraction and movie or series transcoding
 accept single-file media. Manager relays byte ranges for the selected file and

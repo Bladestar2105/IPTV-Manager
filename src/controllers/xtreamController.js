@@ -1,3 +1,6 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
+import { guideChannelFields, guideRequests } from '../services/epgSelection.js';
 import { createChannelIconUrl, createClientResourceUrl, createEpgIconUrl, rewriteClientMetadata } from '../services/clientResourceService.js';
 import db, { openDbConnection } from '../database/db.js';
 import { getXtreamUser } from '../services/authService.js';
@@ -117,10 +120,10 @@ export const getPlaylist = async (req, res) => {
     // Iterate channel rows without retaining the complete query result.
     try {
     for (const ch of stmt.iterate(...params)) {
-      const epgId = sanitizeM3uTag(ch.manual_epg_id || ch.epg_channel_id || '');
+      const epgId = sanitizeM3uTag(publicEpgId(ch.manual_epg_id || ch.epg_channel_id || ''));
       const logo = createChannelIconUrl(req, user, ch.user_channel_id);
-      const group = ch.category_name || '';
-      const name = ch.custom_name ? ch.custom_name : (ch.name || 'Unknown');
+      const group = sanitizeClientMetadataText(ch.category_name);
+      const name = sanitizeClientMetadataText(ch.custom_name || ch.name || 'Unknown');
       const streamId = ch.user_channel_id;
 
       const safeName = sanitizeM3uName(name);
@@ -228,9 +231,9 @@ export const xmltv = async (req, res) => {
     if (shareScope.isExpired) return res.sendStatus(403);
 
     // Get allowed EPG IDs for this user
-    const allowedIds = new Set();
     let query = `
-        SELECT DISTINCT COALESCE(map.epg_channel_id, pc.epg_channel_id) as epg_id
+        SELECT DISTINCT COALESCE(map.epg_channel_id, pc.epg_channel_id) as epg_id,
+            ${guideChannelFields}
         FROM authorized_user_channels uc
         JOIN provider_channels pc ON pc.id = uc.provider_channel_id
         JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -242,13 +245,8 @@ export const xmltv = async (req, res) => {
     ({ query, params } = appendAllowedChannelFilter(query, params, shareScope.allowedChannelIds));
     const stmt = db.prepare(query);
 
-    // Collect only EPG IDs, without retaining the complete query result.
-    for (const r of stmt.iterate(...params)) {
-        if (r.epg_id) allowedIds.add(r.epg_id);
-    }
-
     const chunks = getEpgXmlForChannels(
-      allowedIds,
+      guideRequests(stmt.iterate(...params)),
       (_logo, channel) => createEpgIconUrl(req, user, channel, { requireMappedChannel: true })
     );
     await sendXmltvResponse(req, res, chunks, wantsGzipResponse(req));
@@ -379,7 +377,7 @@ export const playerChannelsJson = async (req, res) => {
           if (allowedSet && !allowedSet.has(ch.user_channel_id)) continue;
 
           const group = ch.category_name || 'Uncategorized';
-          const epgId = ch.manual_epg_id || ch.epg_channel_id;
+          const epgId = publicEpgId(ch.manual_epg_id || ch.epg_channel_id);
           const logo = createChannelIconUrl(req, user, ch.user_channel_id);
           let name = String(ch.custom_name ? ch.custom_name : (ch.name || 'Unknown'));
           if (name.indexOf('\n') !== -1 || name.indexOf('\r') !== -1) {
@@ -555,7 +553,7 @@ export const playerPlaylist = async (req, res) => {
 
           const group = ch.category_name || 'Uncategorized';
       const logo = createChannelIconUrl(req, user, ch.user_channel_id);
-      const name = ch.name || 'Unknown';
+      const name = sanitizeClientMetadataText(ch.name || 'Unknown');
 
       let streamUrl;
       const containerExtension = normalizeContainerExtension(
@@ -572,10 +570,10 @@ export const playerPlaylist = async (req, res) => {
          }
       }
 
-      const safeGroup = sanitizeM3uTag(group);
+      const safeGroup = sanitizeM3uTag(sanitizeClientMetadataText(group));
       const safeLogo = sanitizeM3uTag(logo);
       const safeName = sanitizeM3uName(name);
-      const epgId = sanitizeM3uTag(ch.manual_epg_id || ch.epg_channel_id || '');
+      const epgId = sanitizeM3uTag(publicEpgId(ch.manual_epg_id || ch.epg_channel_id || ''));
 
       const extraParts = [];
       if (ch.stream_type === 'movie' || ch.stream_type === 'series') {
@@ -600,7 +598,7 @@ export const playerPlaylist = async (req, res) => {
       buffer += `#EXTINF:-1 tvg-id="${epgId}" tvg-name="${safeName}" tvg-logo="${safeLogo}" group-id="${groupId}" group-title="${safeGroup}"${extra},${finalName}\n`;
 
       if (ch.drm_license_type || ch.drm_license_key) {
-          if (ch.drm_license_type) buffer += `#KODIPROP:inputstream.adaptive.license_type=${String(ch.drm_license_type).replace(/[\r\n]+/g, ' ')}\n`;
+          if (ch.drm_license_type) buffer += `#KODIPROP:inputstream.adaptive.license_type=${sanitizeClientMetadataText(ch.drm_license_type).replace(/[\r\n]+/g, ' ')}\n`;
           if (ch.drm_license_key) buffer += `#KODIPROP:inputstream.adaptive.license_key=${String(clientLicenseKey(req, user, ch.drm_license_key, ch.user_channel_id, ch.provider_id, ch.provider_url ? `${ch.provider_url.replace(/\/+$/, '')}/player_api.php` : undefined)).replace(/[\r\n]+/g, ' ')}\n`;
       }
 

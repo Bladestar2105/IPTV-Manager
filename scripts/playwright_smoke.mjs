@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { checkPlayerLayout } from './playwright_player_smoke.mjs';
 import bcrypt from 'bcrypt';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,6 +66,68 @@ async function assertHidden(locator, message) {
   }
 }
 
+async function checkClientLogGroups(page, firstSeen, lastSeen, archiveMinute) {
+  const rows = page.locator('#client-logs-tbody tr');
+  const incidents = rows.filter({hasText: 'Playwright repeated incident'});
+  const repeated = incidents.filter({hasText: /First fixture stack/});
+  const distinct = incidents.filter({hasText: /first fixture stack/});
+  await assertVisible(repeated.getByRole('cell', {name: '2', exact: true}), 'Matching client logs must show two occurrences');
+  await assertVisible(distinct.getByRole('cell', {name: '1', exact: true}), 'A different stack must form its own group');
+  if (await incidents.count() !== 2) throw new Error('Expected exactly two separate stack groups');
+
+  const seenDates = await page.evaluate(timestamps => {
+    const format = new Intl.DateTimeFormat(document.documentElement.lang, {dateStyle: 'medium', timeStyle: 'medium'});
+    return timestamps.map(timestamp => format.format(timestamp * 1000));
+  }, [firstSeen, lastSeen]);
+  const cells = await repeated.getByRole('cell').allTextContents();
+  if (cells[3] !== seenDates[0] || cells[4] !== seenDates[1]) throw new Error('Client log group must show first and last occurrence');
+
+  const details = repeated.locator('details');
+  const stack = details.getByText('First fixture stack', {exact: true});
+  await assertHidden(stack, 'Stack text must start collapsed');
+  await details.locator('summary').click();
+  await assertVisible(stack, 'Opening client log details must show the stack');
+  await assertVisible(details.getByText(/Playwright fixture browser/), 'Details must show the user agent');
+
+  db.prepare('INSERT INTO client_logs (level, message, timestamp) VALUES (?, ?, ?)')
+    .run('error', 'Playwright new arrival', lastSeen + 2);
+  const arrival = rows.getByText('Playwright new arrival', {exact: true});
+  await page.locator('#client-log-next').click();
+  await assertVisible(rows.getByText('Playwright pagination 30', {exact: true}), 'Next must show older groups');
+  await page.locator('#client-log-prev').click();
+  await assertVisible(repeated, 'Previous must restore the first page');
+  await assertHidden(arrival, 'New arrivals must not shift existing pages');
+
+  const minute = await page.evaluate(timestamp => {
+    const date = new Date(timestamp * 1000);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }, archiveMinute);
+  const search = page.locator('#client-log-search');
+  const level = page.locator('#client-log-level');
+  const from = page.locator('#client-log-from');
+  const to = page.locator('#client-log-to');
+  await level.selectOption('warn');
+  await from.fill(minute);
+  await to.fill(minute);
+  await search.fill('archived incident');
+  await page.waitForFunction(() => {
+    const {rows} = document.getElementById('client-logs-tbody');
+    return rows.length === 1 && rows[0].cells[1]?.textContent === 'Playwright archived incident target'
+      && rows[0].cells[2]?.textContent === '2';
+  }, undefined, {timeout: 15000});
+  await assertHidden(page.locator('#client-log-pagination'), 'A single page must hide the pagination controls');
+
+  await search.fill('Playwright client log does not exist');
+  await search.press('Enter');
+  await assertVisible(rows.getByText(await page.evaluate(() => t('noLogs')), {exact: true}), 'An empty client log search must show the empty state');
+
+  await page.locator('#client-log-reset').click();
+  await assertVisible(repeated, 'Reset must restore unfiltered results');
+  await assertVisible(arrival, 'Reset must include new arrivals');
+  const values = await Promise.all([level.inputValue(), from.inputValue(), to.inputValue(), search.inputValue()]);
+  if (values.some(Boolean)) throw new Error('Reset must clear all client log filters');
+}
+
 async function run() {
   let server;
   let browser;
@@ -122,6 +185,15 @@ async function run() {
     return {type, categoryName, categoryId, channelName, providerChannelId, userChannelId};
   });
   const liveFixture = listFixtures[0];
+  for (const [position, name] of [[1, 'Excluded by filter'], [2, 'Playwright last']]) {
+    const channel = db.prepare(`
+      INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type) VALUES (?, ?, ?, 'live')
+    `).run(providerId, 2100 + position, name);
+    db.prepare(`
+      INSERT INTO user_channels (user_category_id, provider_channel_id, sort_order, assignment_origin)
+      VALUES (?, ?, ?, 'manual')
+    `).run(liveFixture.categoryId, channel.lastInsertRowid, position);
+  }
   const providerOnlyChannelName = `Playwright Available Channel ${Date.now()}`;
   db.prepare(`
     INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type)
@@ -139,8 +211,9 @@ async function run() {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   browser = await chromium.launch({ headless: true });
+  await checkPlayerLayout(browser, baseUrl);
   page = await browser.newPage();
-  adminPage = await browser.newPage();
+  adminPage = await browser.newPage({timezoneId: 'Asia/Kolkata'});
   grantedUserPage = await browser.newPage();
 
     const response = await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 15000 });
@@ -159,9 +232,36 @@ async function run() {
       throw new Error('Missing #toast-container in UI');
     }
 
+    const startupErrors = [];
+    const captureStartupError = error => startupErrors.push(error.message);
+    page.on('pageerror', captureStartupError);
+    await page.evaluate(() => localStorage.setItem('language', 'de'));
+    await page.route('**/i18n.js', route => route.abort(), {times: 1});
     await login(page, baseUrl, userUsername, userPassword);
+    page.off('pageerror', captureStartupError);
+    if (startupErrors.length) throw new Error(`Translation retry caused browser errors: ${startupErrors.join(', ')}`);
+    if (await page.locator('html').getAttribute('lang') !== 'de' ||
+        await page.evaluate(() => t('ai_title')) !== 'KI-Assistent') {
+      throw new Error('Translation retry must restore the saved locale and AI translations');
+    }
+
+    const offlineTranslationsPage = await browser.newPage();
+    try {
+      const offlineErrors = [];
+      offlineTranslationsPage.on('pageerror', error => offlineErrors.push(error.message));
+      await offlineTranslationsPage.route('**/i18n.js', route => route.abort());
+      let stalledRetry = false;
+      await offlineTranslationsPage.route('**/i18n.js?retry=*', () => { stalledRetry = true; });
+      await offlineTranslationsPage.goto(baseUrl, {waitUntil: 'domcontentloaded'});
+      await assertVisible(offlineTranslationsPage.getByRole('alert').filter({hasText: 'Could not load translations'}),
+        'The Web UI must explain when a retry for translations stalls');
+      if (!stalledRetry) throw new Error('The translation retry was not requested');
+      if (offlineErrors.length) throw new Error(`Missing translations caused browser errors: ${offlineErrors.join(', ')}`);
+    } finally {
+      await offlineTranslationsPage.close();
+    }
+
     const languageSelector = page.locator('#language-selector');
-    await languageSelector.selectOption('de');
     await page.waitForFunction(() => {
       const flag = document.getElementById('language-flag');
       return flag?.getAttribute('src') === 'flags/de.svg' && flag.complete && flag.naturalWidth > 0;
@@ -200,6 +300,31 @@ async function run() {
     await category.waitFor({state: 'visible', timeout: 15000});
     await category.click();
     await page.locator('#user-channel-list').getByText(liveFixture.channelName, {exact: true}).waitFor({state: 'visible', timeout: 15000});
+    const search = page.locator('#user-channel-search');
+    const assigned = page.locator('#user-channel-list li[data-id]');
+    await search.fill('Playwright');
+    await assigned.filter({hasText: 'Excluded by filter'}).waitFor({state: 'detached'});
+    const reordered = page.waitForResponse(response =>
+      response.url().endsWith(`/user-categories/${liveFixture.categoryId}/channels/reorder`) && response.request().method() === 'PUT',
+      {timeout: 10000});
+    await Promise.all([
+      reordered.then(response => { if (!response.ok()) throw new Error('Filtered reorder failed'); }),
+      assigned.filter({hasText: 'Playwright last'}).locator('.drag-handle')
+        .dragTo(assigned.first(), {targetPosition: {x: 30, y: 4}})
+    ]);
+    await search.fill('');
+    await assigned.filter({hasText: 'Excluded by filter'}).waitFor({state: 'visible'});
+    const order = db.prepare(`
+      SELECT pc.name, uc.sort_order FROM user_channels uc JOIN provider_channels pc ON pc.id = uc.provider_channel_id
+      WHERE uc.user_category_id = ? ORDER BY uc.sort_order
+    `).all(liveFixture.categoryId);
+    for (const [index, name] of ['Playwright last', 'Excluded by filter', liveFixture.channelName].entries()) {
+      if (order[index]?.name !== name || order[index].sort_order !== index ||
+          !(await assigned.nth(index).innerText()).includes(name) ||
+          await assigned.nth(index).locator('input[type=number]').inputValue() !== String(index + 1)) {
+        throw new Error('Filtered drag must preserve hidden positions in the dashboard and database');
+      }
+    }
     await page.locator(`#channel-provider-select option[value="${providerId}"]`)
       .waitFor({state: 'attached', timeout: 15000});
     await page.locator('#channel-provider-select').selectOption(String(providerId));
@@ -313,8 +438,38 @@ async function run() {
     await adminPage.unroute('**/api/mapping/auto');
     await adminPage.unroute('**/api/mapping/jobs/reload-proof');
     db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('geoip_license_key', 'playwright-private-license');
+    const clientLogIcons = {
+      error: 'x-circle-fill', warn: 'exclamation-triangle-fill', info: 'info-circle-fill',
+      debug: 'bug-fill', legacy: 'journal-text'
+    };
+    const logTime = Math.floor(Date.now() / 1000);
+    const firstSeen = logTime - 121;
+    const lastSeen = logTime - 1;
+    const archiveMinute = Math.floor(logTime / 60) * 60 - 7200;
+    const addLog = db.prepare('INSERT INTO client_logs (level, message, timestamp, stack, user_agent) VALUES (?, ?, ?, ?, ?)');
+    for (const level of Object.keys(clientLogIcons)) {
+      addLog.run(level, `Playwright client log ${level}`, logTime, null, null);
+    }
+    addLog.run('error', 'Playwright repeated incident', firstSeen, 'First fixture stack', 'Earlier fixture browser');
+    addLog.run('error', 'Playwright repeated incident', lastSeen, 'First fixture stack', 'Playwright fixture browser');
+    addLog.run('error', 'Playwright repeated incident', lastSeen, 'first fixture stack', 'Different fixture browser');
+    for (let index = 0; index < 101; index++) {
+      addLog.run('info', `Playwright pagination ${index}`, logTime - 110 + index, null, null);
+    }
+    for (const time of [archiveMinute, archiveMinute + 59]) {
+      addLog.run('warn', 'Playwright archived incident target', time, null, null);
+    }
+    addLog.run('warn', 'Playwright archived incident target', archiveMinute - 1, null, null);
+    addLog.run('info', 'Playwright archived incident wrong level', archiveMinute + 1, null, null);
+    addLog.run('warn', 'Playwright separate fixture', archiveMinute + 1, null, null);
     await adminPage.locator('#nav-security').click();
     await adminPage.waitForFunction(() => document.getElementById('setting-geoip-license-key').value === 'playwright-private-license');
+    for (const [level, icon] of Object.entries(clientLogIcons)) {
+      const row = adminPage.locator('#client-logs-tbody tr').filter({hasText: `Playwright client log ${level}`});
+      const cell = row.getByRole('cell', {name: level, exact: true});
+      await assertVisible(cell.locator(`.bi-${icon}[aria-hidden="true"]`), `Missing icon for client log level ${level}`);
+    }
+    await checkClientLogGroups(adminPage, firstSeen, lastSeen, archiveMinute);
     let releaseSettings, settingsStarted;
     const heldSettings = new Promise(resolve => { releaseSettings = resolve; });
     const startedSettings = new Promise(resolve => { settingsStarted = resolve; });
@@ -324,13 +479,26 @@ async function run() {
       await heldSettings;
       await route.fulfill({response});
     });
+    await adminPage.route('**/api/client-logs/search', async route => {
+      try {
+        const response = await route.fetch();
+        await heldSettings;
+        await route.fulfill({response});
+      } catch (error) {
+        if (!route.request().failure()) throw error;
+      }
+    }, {times: 1});
+    const startedClientLogs = adminPage.waitForRequest('**/api/client-logs/search', {timeout: 15000});
     await adminPage.evaluate(() => { window.privacyPendingLoad = loadSecurity(); });
-    await startedSettings;
+    const [clientLogRequest] = await Promise.all([startedClientLogs, startedSettings]);
+    const cancelledClientLogs = adminPage.waitForEvent('requestfailed', {
+      predicate: request => request === clientLogRequest, timeout: 15000
+    });
     await adminPage.locator('[data-action="action-logout"]').click();
     await waitForModal(adminPage, 'login-modal');
     await login(adminPage, baseUrl, userUsername, userPassword, {reload: false});
     releaseSettings();
-    await adminPage.evaluate(() => window.privacyPendingLoad);
+    await Promise.all([cancelledClientLogs, adminPage.evaluate(() => window.privacyPendingLoad)]);
     await adminPage.unroute('**/api/settings');
     await assertHidden(adminPage.locator('#view-security'), 'Logout must hide the previous privileged view');
     await assertVisible(adminPage.locator('#view-dashboard'), 'The next account must start on the dashboard');

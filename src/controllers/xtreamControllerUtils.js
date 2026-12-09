@@ -1,3 +1,5 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 // Shared helpers for Xtream-compatible controllers.
 import { isArchiveProgram } from '../utils/archive.js';
 
@@ -22,16 +24,17 @@ export const sanitizeM3uName = (val) => {
 
 export const sanitizeMetadata = (val) => {
   if (val === null || val === undefined) return '';
-  let str = String(val);
+  let str = sanitizeClientMetadataText(String(val));
   // Skip regex replacement when there are no line breaks.
   if (str.indexOf('\n') !== -1 || str.indexOf('\r') !== -1) str = str.replace(/[\r\n]+/g, ' ');
   if (str.indexOf('"') !== -1) str = str.replace(/"/g, "'");
   return str.trim();
 };
 
-export const encodeXtreamEpgText = (val) => val ? Buffer.from(String(val)).toString('base64') : '';
+export const encodeXtreamEpgText = (val) => val ? Buffer.from(sanitizeClientMetadataText(String(val))).toString('base64') : '';
 
-export const formatXtreamEpgListing = (program, epgId, channel) => {
+export const formatXtreamEpgListing = (program, rawEpgId, channel) => {
+  const epgId = publicEpgId(rawEpgId);
   const now = Date.now() / 1000;
   return {
     id: String(program.start),

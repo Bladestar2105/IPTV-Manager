@@ -25,6 +25,8 @@ jobs:
   validate:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    env:
+      FFMPEG_BIN: /usr/bin/ffmpeg
     permissions:
       contents: read
     steps:
@@ -39,6 +41,12 @@ jobs:
 
       - name: Validate release tag format
         run: node --input-type=module -e 'import { validateReleaseRef } from "./scripts/container-release-retention.mjs"; validateReleaseRef(process.env.GITHUB_REF);'
+
+      - name: Install the same FFmpeg package as Ubuntu deployments
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          "$FFMPEG_BIN" -version
 
       - name: Install dependencies
         run: npm ci

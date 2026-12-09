@@ -75,7 +75,7 @@ describe('performSync Optimization', () => {
       if (sqlStr.includes('UPDATE PROVIDER_CHANNELS')) {
           return { run: mockUpdateRun };
       }
-      if (sqlStr.includes('INSERT OR IGNORE INTO PROVIDER_CHANNELS')) {
+      if (sqlStr.includes('INSERT INTO PROVIDER_CHANNELS')) {
           return { run: mockInsertRun };
       }
 

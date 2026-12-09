@@ -1,4 +1,4 @@
-import { createEpgIconUrl } from '../services/clientResourceService.js';
+import { guideChannelFields, guideRequests } from '../services/epgSelection.js';
 import { enqueueMaintenanceJobs } from '../services/maintenanceQueueService.js';
 import { clearChannelsCache } from '../services/cacheService.js';
 import fs from 'fs';
@@ -8,15 +8,14 @@ import {
   loadAllEpgChannels,
   updateEpgSource,
   updateProviderEpg,
-  deleteEpgSourceData,
   getProgramsNow,
-  getProgramsScheduleForChannels,
-  clearEpgData,
-  withEpgUpdateLock
+  getProgramsScheduleForChannels
 } from '../services/epgService.js';
+import { clearEpgData, removeCustomGuide } from '../services/epgCleanupService.js';
 import { getXtreamUser } from '../services/authService.js';
 import { isSafeUrl } from '../utils/helpers.js';
 import {
+  clientEpgChannel,
   manualMapping,
   deleteMapping,
   getMappingJob,
@@ -36,9 +35,10 @@ export {
   suggestMapping
 };
 
-const getUserEpgChannelIds = (user) => {
+const getUserGuideRequests = (user) => {
   let query = `
-    SELECT DISTINCT COALESCE(map.epg_channel_id, pc.epg_channel_id) as epg_id
+    SELECT DISTINCT COALESCE(map.epg_channel_id, pc.epg_channel_id) as epg_id,
+      ${guideChannelFields}
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
     JOIN provider_channels pc ON pc.id = uc.provider_channel_id
@@ -51,14 +51,14 @@ const getUserEpgChannelIds = (user) => {
   if (user.is_share_guest) {
     const nowSec = Date.now() / 1000;
     if ((user.share_start && nowSec < user.share_start) || (user.share_end && nowSec > user.share_end)) {
-      return new Set();
+      return new Map();
     }
 
     const allowedChannelIds = (user.allowed_channels || [])
       .map(id => Number(id))
       .filter(id => Number.isInteger(id) && id > 0);
 
-    if (allowedChannelIds.length === 0) return new Set();
+    if (allowedChannelIds.length === 0) return new Map();
 
     const placeholders = Array(allowedChannelIds.length).fill('?').join(',');
     query += ` AND uc.id IN (${placeholders})`;
@@ -66,7 +66,7 @@ const getUserEpgChannelIds = (user) => {
   }
 
   const rows = db.prepare(query).all(...params);
-  return new Set(rows.map(row => row.epg_id).filter(Boolean));
+  return guideRequests(rows);
 };
 
 export const getEpgNow = async (req, res) => {
@@ -93,13 +93,13 @@ export const getEpgSchedule = async (req, res) => {
 
     const start = parseInt(req.query.start) || (Math.floor(Date.now() / 1000) - 7200);
     const end = parseInt(req.query.end) || (Math.floor(Date.now() / 1000) + 86400);
-    const epgChannelIds = getUserEpgChannelIds(user);
+    const requests = getUserGuideRequests(user);
 
-    if (epgChannelIds.size === 0) {
+    if (requests.size === 0) {
       return res.json({});
     }
 
-    const row = getProgramsScheduleForChannels(start, end, epgChannelIds);
+    const row = getProgramsScheduleForChannels(start, end, requests);
     if (row && row.json_data) {
       res.setHeader('Content-Type', 'application/json');
       return res.send(row.json_data);
@@ -216,15 +216,11 @@ export const deleteEpgSource = async (req, res) => {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
     const id = Number(req.params.id);
 
-    await withEpgUpdateLock('custom', id, () => {
-      deleteEpgSourceData(id, 'custom');
-      db.prepare('DELETE FROM epg_sources WHERE id = ?').run(id);
-    });
+    removeCustomGuide(id);
     clearChannelsCache(undefined, {epg: true});
     res.json({success: true});
   } catch (e) {
-    if (e.code === 'EPG_UPDATE_LOCKED') return res.status(409).json({error: e.message});
-    res.status(500).json({error: e.message});
+    res.status(e.status || 500).json({error: e.message});
   }
 };
 
@@ -338,10 +334,7 @@ export const getAvailableEpgSources = async (req, res) => {
 export const getEpgChannels = async (req, res) => {
   try {
     const channels = await loadAllEpgChannels({ includeSourceId: true });
-    res.json(channels.map(({ source_id, ...channel }) => ({
-      ...channel,
-      logo: req.user.is_admin ? channel.logo : createEpgIconUrl(req, req.user, { ...channel, source_id })
-    })));
+    res.json(channels.map(channel => clientEpgChannel(req, channel)));
   } catch (e) {
     res.status(500).json({error: e.message});
   }
@@ -352,10 +345,11 @@ export const clearEpg = async (req, res) => {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
 
     clearEpgData();
-    clearChannelsCache(req.user.id);
+    clearChannelsCache(undefined, { epg: true });
 
     res.json({success: true, message: 'EPG data cleared successfully.'});
   } catch (e) {
+    if (e.status === 409) return res.status(409).json({error: e.message});
     console.error('Clear EPG error:', e);
     res.status(500).json({error: e.message});
   }

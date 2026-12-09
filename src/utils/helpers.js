@@ -225,36 +225,40 @@ export function getCookie(req, name) {
 export function redactUrl(url) {
   if (!url || typeof url !== 'string') return url;
   try {
-    let redacted = url;
+    let redacted = url.replace(/(https?:\/\/)[^/?#\s]+@/gi, '$1********@');
 
-    // 1. Redact Xtream path segments: /live|movie|series/user/PASS/
-    // and also handles /live/mpd|segment/user/PASS/
-    redacted = redacted.replace(
-      /\/(live|movie|series|timeshift)\/((?:mpd|segment)\/)?([^/]+)\/([^/]+)\//,
-      (match, type, subpath, user) => {
-        const sub = subpath || '';
-        return `/${type}/${sub}${user}/********/`;
-      }
-    );
+    // A user can also be named mpd or segment on the shorter live routes.
+    redacted = redacted.replace(/(?<!\/)\/(live|movie|series|timeshift)\/[^?#\s]+/gi, (path, type) => {
+      const parts = path.split('/');
+      const nested = type.toLowerCase() === 'live' && /^(mpd|segment)$/i.test(parts[2]) && parts[5];
+      const password = nested ? 4 : 3;
+      if (parts[password]) parts[password] = '********';
+      return parts.join('/');
+    });
 
-    // 2. Redact share-management tokens while preserving any query string.
+    // Redact share-management tokens while preserving any query string.
     redacted = redacted.replace(/(\/api\/shares\/)[^/?#]+/gi, '$1********');
     redacted = redacted.replace(/(\/api\/proxy\/resource\/)[^/?#]+/gi, '$1********');
     redacted = redacted.replace(/(\/r\/)[^/?#\s]+/gi, '$1********');
 
     // Public share slugs are bearer credentials too.
-    redacted = redacted.replace(/^((?:https?:\/\/[^/?#]+)?\/share\/)[^/?#]+/i, '$1********');
+    redacted = redacted.replace(/((?:^|\s|https?:\/\/[^/?#\s]+)\/share\/)[^/?#\s]+/gi, '$1********');
 
-    // 3. Redact HDHomeRun token: /hdhr/TOKEN/...
-    redacted = redacted.replace(/\/hdhr\/([^/]+)/, '/hdhr/********');
+    // Redact HDHomeRun token: /hdhr/TOKEN/...
+    redacted = redacted.replace(/(\/hdhr\/)[^/?#\s]+/gi, '$1********');
 
-    // 4. Redact credentials and Stalker device metrics while preserving key casing
-    // `[^&\s]*`, not `[^&]*`: a URL cannot contain a space, and stopping at one
-    // matters because these messages are usually `request to <url> failed,
-    // reason: …`. With the credential as the last parameter the greedy form ran
-    // past the URL and swallowed the reason, so ECONNREFUSED, ENOTFOUND and
-    // "certificate has expired" all collapsed into the same string.
-    redacted = redacted.replace(/([?&])(password|token|access_token|mac|metrics|data|base)=[^&\s]*/gi, '$1$2=********');
+    // Express decodes query keys. Decode only unreserved key characters so an
+    // encoded delimiter cannot change parameter boundaries in the log.
+    if (redacted.includes('%')) {
+      redacted = redacted.replace(/[?&][^?&=\s#]+=/g, key =>
+        key.replace(/%([\da-f]{2})/gi, (encoded, hex) => {
+          const char = String.fromCharCode(parseInt(hex, 16));
+          return /[a-z0-9_-]/i.test(char) ? char : encoded;
+        })
+      );
+    }
+    // Stop at whitespace to preserve diagnostics after a URL in an error message.
+    redacted = redacted.replace(/([?&])(password|token|access_token|mac|metrics|cmd|url|data|base)=[^&\s]*/gi, '$1$2=********');
 
     return redacted;
   } catch {

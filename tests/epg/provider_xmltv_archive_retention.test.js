@@ -58,6 +58,44 @@ describe('provider XMLTV promotion retains currently mapped API history', () => 
     rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it('upgrades a populated pre-archive database twice and marks only freshly imported guide rows', async () => {
+    seed('manual-news', oldStart, oldStart + 3600, 'Legacy mixed history');
+    seed('native-news', oldStart, oldStart + 3600, 'Legacy row replaced by XMLTV');
+    seed('native-news', now - 60, now + 3600, 'Legacy current');
+    seed('native-news', now + 3600, now + 7200, 'Legacy future');
+    epgDb.exec('ALTER TABLE epg_programs DROP COLUMN guide_verified; DROP TABLE epg_archive_programs');
+    initEpgDb();
+    // An older worker can still write a completed backfill during a rolling upgrade.
+    seed('manual-news', now - 7200, now - 3600, 'Late backfill from an older worker');
+    epgDb.prepare(`INSERT INTO epg_archive_programs
+      (provider_id, provider_channel_id, remote_stream_id, channel_id, start, stop)
+      VALUES (1, 11, 99, 'manual-news', ?, ?)`).run(oldStart, oldStart + 3600);
+    initEpgDb();
+    expect(epgDb.prepare('SELECT COUNT(*) AS n FROM epg_programs WHERE guide_verified = 0').get().n).toBe(5);
+    await importFeed();
+    expect(epgDb.prepare('SELECT title, guide_verified FROM epg_programs ORDER BY channel_id, start').all()).toEqual([
+      { title: 'Legacy mixed history', guide_verified: 0 },
+      { title: 'Late backfill from an older worker', guide_verified: 0 },
+      { title: 'Native history', guide_verified: 1 },
+      { title: 'Native current', guide_verified: 1 },
+      { title: 'Native future', guide_verified: 1 },
+    ]);
+    expect(epgDb.prepare('SELECT provider_channel_id FROM epg_archive_programs').all()).toEqual([{ provider_channel_id: 11 }]);
+  });
+
+  it('rolls back programme provenance if XMLTV promotion fails after replacing a legacy row', async () => {
+    seed('native-news', oldStart, oldStart + 3600, 'Legacy history');
+    epgDb.exec(`CREATE TRIGGER reject_future BEFORE INSERT ON epg_programs
+      WHEN NEW.title = 'Native future' BEGIN SELECT RAISE(ABORT, 'rejected programme'); END`);
+    try {
+      await expect(importFeed()).rejects.toThrow(/rejected programme/);
+      expect(epgDb.prepare('SELECT title, guide_verified FROM epg_programs').all())
+        .toEqual([{ title: 'Legacy history', guide_verified: 0 }]);
+    } finally {
+      epgDb.exec('DROP TRIGGER reject_future');
+    }
+  });
+
   it('preserves completed mapped history and its source channel while replacing current/future rows', async () => {
     seed('manual-news', oldStart, oldStart + 3600, 'Recovered API history');
     seed('manual-news', now - 60, now + 3600, 'Stale mapped current');

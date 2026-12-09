@@ -297,11 +297,34 @@ points. Callers must consume or `discardBody` every response they abandon.
 
 ## Browser Player Audio Fix
 
-The Web Player can retry a stream with `transcode=true` when browser playback
-hits unsupported TV audio codecs such as AC-3, E-AC-3, DTS, or MP2/MPEG Layer 2.
-Manual audio fix remains a global user preference in `transcode_enabled`.
-Automatic codec fallback is scoped per stream in `player_auto_transcode_streams`
-so one incompatible channel does not force all later streams through FFmpeg.
+The Web Player can request stereo AAC-LC at 48 kHz with `transcode=true&audio_stereo=true`.
+FFmpeg copies the video. The browser still needs to support its codec. Live and
+catch-up conversion require a transport stream from the provider. DASH, DRM and
+Cast keep their original playback paths and disable the switch.
+
+Some demuxers drop E-AC-3 without reporting an error. On live video, the player
+also checks for five seconds of actual playback without decoded audio where
+the browser exposes a byte counter or explicitly reports no audio track.
+Muted playback, zero volume and missing browser diagnostics do not trigger this
+check. A genuinely video-only channel can cause one unnecessary conversion.
+If automatic conversion fails, the player drops its preference and retries the
+original once. For movies and episodes this additional check requires a suspect
+codec in the track probe and runs only in the first ten seconds. Changing playback
+paths restarts the stream and can lose the current position. This check cannot
+detect silence encoded in a working audio track.
+
+Manual audio fix remains a global browser preference in `transcode_enabled`.
+Turning it off restores the default audio track and blocks automatic retries for that playback. Automatic preferences
+are saved only after the browser reports decoded audio bytes. The cache
+`player_auto_transcode_streams` retains at most 100 numeric route IDs for seven
+days. Opening the player discards old path keys that could contain credentials.
+On browsers without a decoded byte counter a successful retry may be needed
+again next time.
+
+Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium and an
+FFmpeg build with libx264, AAC, AC-3 and E-AC-3 encoders. It uses generated
+media and an isolated local Manager. It checks decoded audio in the browser,
+without requiring speakers or a provider account.
 
 For VOD movie and series playback the Web Player can request server-side track
 metadata with `tracks=true`. Selecting a server-side subtitle track adds an
@@ -541,6 +564,21 @@ recorded but is not destructive; cleanup requires a second consecutive empty
 snapshot. Non-empty snapshots reset the counter, and failed or invalid fetches
 leave it unchanged. Provider deletion removes the state through its foreign-key
 cascade.
+
+## Guide identity and archive upgrades
+
+Use the original XML ID for database joins and artwork authorization. Apply
+`publicEpgId` once when serializing client identifiers, including schedule
+keys. A URL-shaped identifier gets a stable HMAC tied to the installation.
+The same input must match across playlists, XMLTV and player JSON.
+
+The guide database stores new per-channel catch-up results separately in
+`epg_archive_programs`. The idempotent upgrade marks existing programme rows
+as unverified because older versions combined XMLTV and archive data.
+New XMLTV imports identify verified rows. Guide deletion uses a private
+SQLite connection with the guide database attached, so a failed statement
+rolls back both changes. With WAL, a machine crash during commit can still
+leave the two files out of sync.
 
 ## Series Episode Cache Identity
 

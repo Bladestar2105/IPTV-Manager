@@ -4,8 +4,7 @@ import { EventEmitter } from 'node:events';
 import { get } from 'node:http';
 import { upstreamRequestHeaders } from '../../src/utils/clientCookies.js';
 
-const state = vi.hoisted(() => ({ fetchSafe: vi.fn(), createResource: vi.fn(), ffmpeg: vi.fn(), spawn: vi.fn(), channel: {}, episode: {}, headers: {}, meta: {} }));
-vi.mock('fluent-ffmpeg', () => ({ default: state.ffmpeg }));
+const state = vi.hoisted(() => ({ fetchSafe: vi.fn(), createResource: vi.fn(), spawn: vi.fn(), channel: {}, episode: {}, headers: {}, meta: {} }));
 vi.mock('child_process', () => ({ spawn: state.spawn }));
 vi.mock('../../src/database/db.js', () => ({ default: { prepare: () => ({ get: () => null, all: () => [], run: () => ({}) }) } }));
 vi.mock('../../src/services/authService.js', () => ({ getXtreamUser: async () => ({ id: 1 }) }));

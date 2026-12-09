@@ -5,7 +5,6 @@ import './utils/logger.js';
 import cluster from 'cluster';
 import os from 'os';
 import { spawnSync } from 'node:child_process';
-import ffmpeg from 'fluent-ffmpeg';
 import legacyFfmpegPath from 'ffmpeg-static';
 import { createClient } from 'redis';
 import dotenv from 'dotenv';
@@ -24,8 +23,6 @@ import { createDefaultAdmin } from './services/authService.js';
 import { FFMPEG_PATH, PORT } from './config/constants.js';
 
 dotenv.config();
-
-ffmpeg.setFfmpegPath(FFMPEG_PATH);
 
 if (cluster.isPrimary) {
   const ffmpegCheck = spawnSync(FFMPEG_PATH, ['-version'], { stdio: 'ignore', timeout: 5000 });

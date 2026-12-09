@@ -4,21 +4,23 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
-import request from 'supertest';
+import { suiteClient } from './fixtures/suiteClient.js';
 import jwt from 'jsonwebtoken';
 
 const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ai-diagnosis-jobs-'));
 process.env.DATA_DIR=dataDir;
 const admin={id:991,is_admin:true},user={id:992,is_admin:false};
-let db,epg,api,app,connection,server,base,secret,mode='ok',requests=0,pending=[];
+const app=express();
+const client=suiteClient(app);
+let db,epg,api,connection,server,base,secret,mode='ok',requests=0,pending=[];
 const waitFor=async predicate=>{
   const deadline=Date.now()+3000;
   while(!predicate()) {if(Date.now()>deadline)throw new Error('Fixture job did not settle');await new Promise(resolve=>setTimeout(resolve,10));}
 };
 const release=()=>{for(const send of pending.splice(0))send();};
 const bearer=(id=992)=>'Bearer '+jwt.sign({id,is_admin:false,token_version:db.prepare('SELECT token_version FROM users WHERE id=?').get(id).token_version},secret,{algorithm:'HS256'});
-const getJob=(id,token=bearer())=>request(app).get('/api/ai/jobs/'+id).set('Authorization',token);
-const createJob=(feature='diagnose')=>request(app).post('/api/ai/jobs').set('Authorization',bearer()).send({feature,selected_ids:[997]});
+const getJob=(id,token=bearer())=>client.get('/api/ai/jobs/'+id).set('Authorization',token);
+const createJob=(feature='diagnose')=>client.post('/api/ai/jobs').set('Authorization',bearer()).send({feature,selected_ids:[997]});
 const settled=async id=>{await waitFor(()=>['completed','failed','cancelled'].includes(db.prepare('SELECT status FROM ai_jobs WHERE id=?').get(id).status));return getJob(id);};
 
 beforeAll(async()=>{
@@ -27,7 +29,7 @@ beforeAll(async()=>{
   api=await import('../src/services/ai/connections.js');
   (await import('../src/services/streamManager.js')).default.init(db,null);
   ({JWT_SECRET:secret}=await import('../src/utils/crypto.js'));
-  app=express();app.use(express.json());app.use('/api/ai',(await import('../src/routes/ai.js')).default);
+  app.use(express.json());app.use('/api/ai',(await import('../src/routes/ai.js')).default);
   server=http.createServer(async(req,res)=>{
     let text='';for await(const chunk of req)text+=chunk;const body=JSON.parse(text);requests++;
     if(mode==='auth'){res.writeHead(401);res.end('{}');return;}
@@ -131,7 +133,7 @@ describe('local diagnosis through authenticated persisted jobs',()=>{
     mode='ok';release();
     expect(db.prepare('SELECT status,error_code,result_json FROM ai_jobs WHERE id=?').get(create.body.id)).toEqual({status:'failed',error_code:code,result_json:null});
     expect((await getJob(create.body.id)).body).toMatchObject({status:'failed',error_code:code});
-    const history=await request(app).get('/api/ai/jobs').set('Authorization',bearer());
+    const history=await client.get('/api/ai/jobs').set('Authorization',bearer());
     expect(history.body.find(row=>row.id===create.body.id)).toMatchObject({status:'failed',error_code:code});
     expect(db.prepare("SELECT status,error_code FROM ai_usage WHERE feature='diagnose'").get()).toEqual({status:'unknown',error_code:code.toUpperCase()});
     expect(requests).toBe(1);
@@ -146,7 +148,7 @@ describe('local diagnosis through authenticated persisted jobs',()=>{
   });
   it('discards local findings when the owner cancels a running diagnosis',async()=>{
     mode='hold';const create=await createJob();await waitFor(()=>pending.length===1);
-    const cancelled=await request(app).post('/api/ai/jobs/'+create.body.id+'/cancel').set('Authorization',bearer()).send({});
+    const cancelled=await client.post('/api/ai/jobs/'+create.body.id+'/cancel').set('Authorization',bearer()).send({});
     expect(cancelled.status,JSON.stringify(cancelled.body)).toBe(200);
     expect(cancelled.body.status).toBe('cancelled');mode='ok';release();
     await waitFor(()=>!db.prepare("SELECT 1 FROM ai_usage WHERE status='running'").get());
@@ -175,7 +177,7 @@ describe('completed job access without model setup',()=>{
     expect(response.status).toBe(200);expect(response.body.status).toBe('completed');
     expect(response.body.result).not.toHaveProperty('_authorization');
     if(feature==='cleanup') {
-      const proposal=await request(app).get('/api/ai/proposals/'+response.body.result.proposal_id).set('Authorization',bearer());
+      const proposal=await client.get('/api/ai/proposals/'+response.body.result.proposal_id).set('Authorization',bearer());
       expect(proposal.status).toBe(200);expect(proposal.body.actions[0].after.custom_name).toBe('Reviewed news');
     } else expect(response.body.result.findings.some(item=>item.code==='channel_diagnostics')).toBe(true);
     expect(db.prepare('SELECT custom_name FROM user_channels WHERE id=997').get().custom_name).toBe('');

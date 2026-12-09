@@ -1,4 +1,7 @@
+import epgDb from '../database/epgDb.js';
+import { isPublicEpgAlias, publicEpgId } from '../utils/clientEpgId.js';
 import { createEpgIconUrl } from '../services/clientResourceService.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { Worker } from 'worker_threads';
@@ -65,23 +68,33 @@ export const manualMapping = async (req, res) => {
     const { provider_channel_id, epg_channel_id } = req.body;
     if (!provider_channel_id || !epg_channel_id) return res.status(400).json({error: 'missing fields'});
 
+    let guideId = epg_channel_id;
     if (!req.user.is_admin) {
-        const used = db.prepare(`
-            SELECT 1 FROM authorized_user_channels uc
-            JOIN user_categories cat ON cat.id = uc.user_category_id
-            WHERE uc.provider_channel_id = ? AND cat.user_id = ?
-        `).get(Number(provider_channel_id), req.user.id);
+      const used = db.prepare(`
+        SELECT pc.epg_channel_id, m.epg_channel_id AS manual_epg_id
+        FROM authorized_user_channels uc
+        JOIN user_categories cat ON cat.id = uc.user_category_id
+        JOIN provider_channels pc ON pc.id = uc.provider_channel_id
+        LEFT JOIN epg_channel_mappings m ON m.provider_channel_id = pc.id
+        WHERE uc.provider_channel_id = ? AND cat.user_id = ?
+      `).get(Number(provider_channel_id), req.user.id);
+      if (!used) return res.status(403).json({error: 'Access denied: Channel not in your categories'});
 
-        if (!used) return res.status(403).json({error: 'Access denied: Channel not in your categories'});
+      if (isPublicEpgAlias(epg_channel_id)) {
+        // A channel's own IDs remain editable even when its guide feed is empty.
+        guideId = [used.epg_channel_id, used.manual_epg_id].find(id => publicEpgId(id) === epg_channel_id)
+          ?? epgDb.prepare('SELECT id FROM epg_channels WHERE public_epg_id(id) = ? LIMIT 1').get(epg_channel_id)?.id;
+        if (!guideId) return res.status(400).json({error: 'Unknown guide ID'});
+      }
     }
 
     db.prepare(`
       INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id)
       VALUES (?, ?)
       ON CONFLICT(provider_channel_id) DO UPDATE SET epg_channel_id = excluded.epg_channel_id
-    `).run(Number(provider_channel_id), epg_channel_id);
+    `).run(Number(provider_channel_id), guideId);
 
-    db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'epg_mapped', `User ${req.user.username} manually mapped EPG channel ${epg_channel_id} to provider channel ${provider_channel_id}`, Math.floor(Date.now() / 1000));
+    db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'epg_mapped', `User ${req.user.username} manually mapped EPG channel ${publicEpgId(guideId)} to provider channel ${provider_channel_id}`, Math.floor(Date.now() / 1000));
 
     clearChannelsCache();
     res.json({success: true});
@@ -125,7 +138,7 @@ export const getMappings = (req, res) => {
     }
     const mappings = db.prepare('SELECT * FROM epg_channel_mappings WHERE provider_channel_id IN (SELECT id FROM provider_channels WHERE provider_id = ?)').all(id);
     const map = {};
-    mappings.forEach(m => map[m.provider_channel_id] = m.epg_channel_id);
+    mappings.forEach(m => map[m.provider_channel_id] = req.user.is_admin ? m.epg_channel_id : publicEpgId(m.epg_channel_id));
     res.json(map);
   } catch (e) {
     res.status(500).json({error: e.message});
@@ -407,6 +420,17 @@ export const autoMapping = async (req, res) => {
 };
 
 
+export function clientEpgChannel(req, row) {
+  const channel = { ...row };
+  delete channel.source_id;
+  if (!req.user.is_admin) {
+    channel.id = publicEpgId(channel.id);
+    channel.name = sanitizeClientMetadataText(channel.name);
+    channel.logo = createEpgIconUrl(req, req.user, row);
+  }
+  return channel;
+}
+
 export const suggestMapping = async (req, res) => {
   try {
     const { channel_name, epg_id, limit } = req.body;
@@ -414,16 +438,13 @@ export const suggestMapping = async (req, res) => {
 
     const allEpgChannels = await loadAllEpgChannels({ includeSourceId: true });
     const matcher = new ChannelMatcher(allEpgChannels);
-    const suggestions = matcher.suggest(channel_name, epg_id || null, limit || 10).map(suggestion => {
-      const { source_id, ...channel } = suggestion.epgChannel;
-      return {
-        ...suggestion,
-        epgChannel: {
-          ...channel,
-          logo: req.user.is_admin ? channel.logo : createEpgIconUrl(req, req.user, { ...channel, source_id })
-        }
-      };
-    });
+    const guideId = !req.user.is_admin && isPublicEpgAlias(epg_id)
+      ? allEpgChannels.find(row => publicEpgId(row.id) === epg_id)?.id
+      : epg_id;
+    const suggestions = matcher.suggest(channel_name, guideId || null, limit || 10).map(suggestion => ({
+      ...suggestion,
+      epgChannel: clientEpgChannel(req, suggestion.epgChannel)
+    }));
 
     res.json({ success: true, suggestions });
   } catch (e) {

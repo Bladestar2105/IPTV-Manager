@@ -16,6 +16,11 @@ export const errorHandler = (err, req, res, next) => {
     return res.status(400).json({ error: err.message });
   }
 
+  // Parser diagnostics can include passwords or private search terms from the body.
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON' });
+  }
+
   if (err.type === 'entity.too.large') { // Body parser limit
       return res.status(413).json({ error: 'Payload too large' });
   }

@@ -1,3 +1,4 @@
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import db from '../database/db.js';
 import { getXtreamUser } from '../services/authService.js';
 import { getBaseUrl } from '../utils/helpers.js';
@@ -89,7 +90,7 @@ export const lineup = async (req, res) => {
 
       result.push({
         GuideNumber: String(index + 1),
-        GuideName: ch.name,
+        GuideName: sanitizeClientMetadataText(ch.name),
         URL: streamUrl
       });
     });

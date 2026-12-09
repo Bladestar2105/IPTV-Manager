@@ -1,6 +1,5 @@
 import db from '../database/db.js';
-import epgDb from '../database/epgDb.js';
-import { immediateTransaction } from '../database/sqliteWrites.js';
+import { withGuideWrite } from './epgCleanupService.js';
 import { acquireLock } from './providerLockService.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { decrypt } from '../utils/crypto.js';
@@ -10,10 +9,10 @@ import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 
 const inFlight = new Map();
 
-function authorizedChannel(channelId, userId) {
-  return db.prepare(`
+function authorizedChannel(channelId, userId, database = db) {
+  return database.prepare(`
     SELECT uc.id, pc.id AS provider_channel_id, pc.provider_id, pc.remote_stream_id,
-      pc.name, pc.epg_channel_id, map.epg_channel_id AS manual_epg_id,
+      pc.epg_channel_id, map.epg_channel_id AS manual_epg_id,
       pc.tv_archive, pc.tv_archive_duration, p.url, p.username, p.password
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -53,30 +52,29 @@ async function backfill(channel, channelId, userId, authorizeRequest) {
       };
     });
     if (!await authorizeRequest()) return;
-    const current = authorizedChannel(channelId, userId);
-    // A mapping, provider or grant changed during the request: the old response has no current provenance.
-    if (!current || ['provider_channel_id', 'provider_id', 'remote_stream_id', 'epg_channel_id',
-      'manual_epg_id', 'url', 'username', 'password'].some(key => current[key] !== channel[key])) return;
-    const epgId = current.manual_epg_id || current.epg_channel_id;
-    if (!epgId) return;
-    const now = Math.floor(Date.now() / 1000);
-    const programs = normalized.filter(program => isSupportedEpoch(program.start) && isSupportedEpoch(program.stop)
-      && isArchiveProgram(current, program, now));
-    if (!programs.length) return;
+    withGuideWrite(database => {
+      // Check the lease and channel under the same lock as deletion and guide clearing.
+      const now = Math.floor(Date.now() / 1000);
+      if (!database.prepare(`SELECT 1 FROM provider_locks
+        WHERE lock_key = ? AND owner_token = ? AND expires_at > ?`).get(lock.lockKey, lock.token, now)) return;
+      const current = authorizedChannel(channelId, userId, database);
+      if (!current || ['provider_channel_id', 'provider_id', 'remote_stream_id', 'epg_channel_id',
+        'manual_epg_id', 'url', 'username', 'password'].some(key => current[key] !== channel[key])) return;
+      const epgId = current.manual_epg_id || current.epg_channel_id;
+      if (!epgId) return;
+      const programs = normalized.filter(program => isSupportedEpoch(program.start) && isSupportedEpoch(program.stop)
+        && isArchiveProgram(current, program, now));
+      if (!programs.length) return;
 
-    immediateTransaction(epgDb, () => {
-      // Keep custom-source rows and the local current/future schedule intact.
-      epgDb.prepare(`INSERT OR IGNORE INTO epg_channels (id, name, logo, source_type, source_id, updated_at)
-        VALUES (?, ?, '', 'provider', ?, ?)`).run(epgId, current.name, current.provider_id, now);
-      const insert = epgDb.prepare(`INSERT OR IGNORE INTO epg_programs
-        (channel_id, source_type, source_id, start, stop, title, desc, lang)
-        SELECT ?, 'provider', ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (SELECT 1 FROM epg_programs WHERE channel_id = ? AND start = ?)`);
+      const insert = database.prepare(`INSERT INTO guide.epg_archive_programs
+        (provider_id, provider_channel_id, remote_stream_id, channel_id, start, stop, title, desc, lang)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT DO NOTHING`);
       for (const program of programs) {
-        insert.run(epgId, current.provider_id, program.start, program.stop, program.title, program.desc, program.lang,
-          epgId, program.start);
+        insert.run(current.provider_id, current.provider_channel_id, current.remote_stream_id, epgId,
+          program.start, program.stop, program.title, program.desc, program.lang);
       }
-    })();
+    }, { latency: true });
   } catch {
     // Provider errors can contain credential-bearing URLs; keep the diagnostic local and identity-only.
     console.warn(`Provider archive lookup failed for channel ${channelId}; keeping local EPG`);

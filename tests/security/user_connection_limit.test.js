@@ -1,7 +1,6 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as streamController from '../../src/controllers/streamController.js';
-import fetch from 'node-fetch';
 import streamManager from '../../src/services/streamManager.js';
 
 // --- Mocks ---
@@ -12,32 +11,11 @@ vi.mock('dotenv', () => ({
     config: vi.fn()
 }));
 
-// Mock fluent-ffmpeg
-vi.mock('fluent-ffmpeg', () => ({
-    default: vi.fn(() => ({
-        inputFormat: vi.fn().mockReturnThis(),
-        outputOptions: vi.fn().mockReturnThis(),
-        on: vi.fn().mockReturnThis(),
-        pipe: vi.fn()
-    })),
-    setFfmpegPath: vi.fn()
+// These suites exercise reservation, not the native encoder.
+vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
+    ...await original(),
+    sendTransportTranscode: vi.fn()
 }));
-
-// Mock fetch
-vi.mock('node-fetch', () => {
-    return {
-        default: vi.fn().mockImplementation(async (url, opts) => {
-            return {
-                ok: true,
-                status: 200,
-                headers: { get: () => null },
-                body: { pipe: () => {}, on: () => {}, destroy: () => {} },
-                text: () => Promise.resolve('#EXTM3U\n#EXTINF:-1,Test\nhttp://example.com/segment.ts'),
-                url: url
-            };
-        })
-    };
-});
 
 // Mock database
 vi.mock('../../src/database/db.js', () => ({
@@ -60,7 +38,7 @@ vi.mock('../../src/database/db.js', () => ({
             }
             if (query.includes('FROM providers WHERE user_id = ? AND url LIKE ?')) {
                 return {
-                    all: vi.fn().mockImplementation((userId, urlPattern) => {
+                    all: vi.fn().mockImplementation(() => {
                         return [
                             { id: 100, url: 'http://example.com', username: 'user', password: 'pass', max_connections: 0 }
                         ];

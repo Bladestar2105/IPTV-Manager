@@ -1,10 +1,14 @@
+import { guideRequests } from '../services/epgSelection.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers/promises';
-import { getEpgProgramsPage } from '../services/epgService.js';
+import { getEpgProgramsPage, selectEpgChannels } from '../services/epgService.js';
 import { formatXtreamEpgListing } from './xtreamControllerUtils.js';
 
 export const streamBatchEpgResponse = async (res, channelsByStreamId, start, end, limit) => {
+  // Keep the selected source stable while the response yields between pages.
+  const selected = selectEpgChannels(guideRequests(Array.from(channelsByStreamId, ([id, channel]) =>
+    ({ ...channel, id, epg_id: channel.epgId })), true));
   async function* body() {
     yield '{';
     let firstChannel = true;
@@ -15,7 +19,7 @@ export const streamBatchEpgResponse = async (res, channelsByStreamId, start, end
       let count = 0;
       while (count < limit) {
         const pageSize = Math.min(128, limit - count);
-        const programs = getEpgProgramsPage(epgId, start, end, pageSize, count);
+        const programs = getEpgProgramsPage(selected.get(streamId), start, end, pageSize, count);
         for (const program of programs) {
           yield `${count > 0 ? ',' : ''}${JSON.stringify(formatXtreamEpgListing(program, epgId, channel))}`;
           count++;

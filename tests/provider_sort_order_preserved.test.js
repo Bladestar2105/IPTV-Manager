@@ -247,6 +247,29 @@ describe('the order the provider lists its channels in', () => {
     expect(db.prepare('SELECT * FROM user_channels ORDER BY id').all()).toEqual(assignments);
   });
 
+  it('applies only the new mapping when a nonempty live catalog drops an ID reused for a movie', async () => {
+    await performSync(7, 1, { mode: 'scheduled' });
+    const old = db.prepare('SELECT id FROM provider_channels WHERE remote_stream_id = 900').get();
+    db.exec(`
+      INSERT INTO user_categories (id, user_id, name, type) VALUES (40, 1, 'Mine', 'live'), (41, 1, 'Movies', 'movie');
+      INSERT INTO category_mappings (provider_id, user_id, provider_category_id, provider_category_name, user_category_id, category_type)
+        VALUES (7, 1, 10, 'Movies', 41, 'movie');
+    `);
+    db.prepare(`INSERT INTO user_channels (user_category_id, provider_channel_id, assignment_origin)
+                VALUES (40, ?, 'manual')`).run(old.id);
+    const incoming = catalog(PROVIDER_ORDER.slice(1));
+    incoming.allChannels.push({ stream_id: 900, name: 'Film', stream_type: 'movie', category_type: 'movie', category_id: 10 });
+    incoming.completeStreamTypes.add('movie');
+    incoming.snapshotStates.set('movie', { count: 1 });
+    fetchCatalog.mockResolvedValue(incoming);
+
+    expect((await performSync(7, 1, { mode: 'scheduled' })).status).toBe('success');
+    const movie = db.prepare('SELECT id FROM provider_channels WHERE remote_stream_id = 900 AND stream_type = ?').get('movie');
+    expect(movie.id).not.toBe(old.id);
+    expect(db.prepare('SELECT user_category_id, provider_channel_id, assignment_origin FROM user_channels').all())
+      .toEqual([{ user_category_id: 41, provider_channel_id: movie.id, assignment_origin: 'mapping' }]);
+  });
+
   it('does not retarget a movie ID when that catalog section is incomplete', async () => {
     const incoming=catalog(PROVIDER_ORDER);
     incoming.allChannels[0].stream_type='movie';

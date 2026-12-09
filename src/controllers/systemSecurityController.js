@@ -1,23 +1,24 @@
 import db from '../database/db.js';
 import { isIP } from 'net';
 import geoip from 'geoip-lite';
-import { cleanIp } from '../utils/helpers.js';
+import { cleanIp, redactUrl } from '../utils/helpers.js';
+
+const CLIENT_LOG_LEVELS = ['info', 'warn', 'error', 'debug'];
+const MAX_CLIENT_LOG_STACK_LENGTH = 1000;
 
 export const createClientLog = (req, res) => {
   try {
     const { level, message, stack, user_agent } = req.body;
 
     // Input Validation & Sanitization
-    const allowedLevels = ['info', 'warn', 'error', 'debug'];
     let safeLevel = (level || 'error').toString().toLowerCase();
-    if (!allowedLevels.includes(safeLevel)) safeLevel = 'error';
+    if (!CLIENT_LOG_LEVELS.includes(safeLevel)) safeLevel = 'error';
 
-    // Strip HTML tags and limit length
-    const stripHtml = (str) => (str || '').toString().replace(/<[^>]*>?/gm, '');
-
-    const safeMessage = stripHtml(message || 'Unknown').substring(0, 500);
-    const safeStack = stripHtml(stack || '').substring(0, 1000);
-    const safeUserAgent = stripHtml(user_agent || '').substring(0, 200);
+    // Mask before truncation so a long credential cannot lose its delimiter.
+    const clean = (value, limit) => redactUrl(String(value || '').replace(/<[^>]*>?/g, '')).slice(0, limit);
+    const safeMessage = clean(message || 'Unknown', 500);
+    const safeStack = clean(stack, MAX_CLIENT_LOG_STACK_LENGTH);
+    const safeUserAgent = clean(user_agent, 200);
 
     const now = Math.floor(Date.now() / 1000);
     db.prepare('INSERT INTO client_logs (level, message, stack, user_agent, timestamp) VALUES (?, ?, ?, ?, ?)')
@@ -33,6 +34,81 @@ export const getClientLogs = (req, res) => {
     const logs = db.prepare('SELECT * FROM client_logs ORDER BY timestamp DESC LIMIT ?').all(limit);
     res.json(logs);
   } catch (e) { res.status(500).json({error: e.message}); }
+};
+
+let clientLogSearchStatement;
+
+function prepareClientLogSearch() {
+  if (clientLogSearchStatement) return clientLogSearchStatement;
+
+  // SQLite's built-in case-insensitive search only folds ASCII by default.
+  let previousSearch;
+  let matcher;
+  db.function('client_log_matches', { deterministic: true }, (search, message, stack, userAgent) => {
+    if (search !== previousSearch) {
+      matcher = new RegExp(RegExp.escape(search), 'iu');
+      previousSearch = search;
+    }
+    return Number(matcher.test(message ?? '') || matcher.test(stack ?? '') || matcher.test(userAgent ?? ''));
+  });
+
+  clientLogSearchStatement = db.prepare(`
+    WITH matching_groups AS (
+      SELECT id, level, message, COALESCE(stack, '') AS stack, user_agent,
+        COUNT(*) OVER grouped AS count, MIN(timestamp) OVER grouped AS first_seen,
+        timestamp AS last_seen, ROW_NUMBER() OVER grouped AS position
+      FROM client_logs
+      WHERE id <= @snapshot
+        AND (@level IS NULL OR level = @level)
+        AND (@from IS NULL OR timestamp >= @from)
+        AND (@to IS NULL OR timestamp <= @to)
+        AND (@search = '' OR client_log_matches(@search, message, stack, user_agent))
+      WINDOW grouped AS (
+        PARTITION BY level, message, COALESCE(stack, '')
+        ORDER BY timestamp DESC, id DESC
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+      )
+    )
+    SELECT level, message, stack, user_agent, count, first_seen, last_seen
+    FROM matching_groups
+    WHERE position = 1
+    ORDER BY last_seen DESC, id DESC
+    LIMIT @limit OFFSET @offset
+  `);
+  return clientLogSearchStatement;
+}
+
+const isNonNegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
+
+export const searchClientLogs = (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
+  const filters = req.body;
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters)) {
+    return res.status(400).json({error: 'Invalid client log filters'});
+  }
+  const { level, from, to, search = '', offset = 0, limit = 50 } = filters;
+  if ((level !== undefined && !CLIENT_LOG_LEVELS.includes(level)) ||
+      (filters.snapshot !== undefined && !isNonNegativeInteger(filters.snapshot)) ||
+      (from !== undefined && !isNonNegativeInteger(from)) ||
+      (to !== undefined && !isNonNegativeInteger(to)) ||
+      (from !== undefined && to !== undefined && from > to) ||
+      typeof search !== 'string' || search.length > MAX_CLIENT_LOG_STACK_LENGTH ||
+      !isNonNegativeInteger(offset) || !isNonNegativeInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({error: 'Invalid client log filters'});
+  }
+
+  try {
+    // Keep new arrivals from reordering groups while an admin pages through results.
+    const snapshot = filters.snapshot ?? db.prepare('SELECT COALESCE(MAX(id), 0) FROM client_logs').pluck().get();
+    const logs = prepareClientLogSearch().all({
+      snapshot,
+      level: level ?? null, from: from ?? null, to: to ?? null, search, offset, limit: limit + 1,
+    });
+    res.json({ snapshot, logs: logs.slice(0, limit), hasMore: logs.length > limit });
+  } catch (error) {
+    console.error('Client log search failed:', error.code ?? error.name);
+    res.status(500).json({error: 'Could not search client logs'});
+  }
 };
 
 export const deleteClientLogs = (req, res) => {
