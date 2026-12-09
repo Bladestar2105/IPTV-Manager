@@ -31,31 +31,45 @@ function summary(language,count,name) {
   return text[language]||text.en;
 }
 
-export async function reviewListGrouping(context,category,{ask,fits,remainingCalls,progress,language}) {
-  const selected=new Set();
-  const items=[...new Map(context.items.map(item=>[item.provider_channel_id,modelItem(item)])).values()],batches=[];
+export function* reviewBatches(items,size,dataFor,fits) {
   for(let offset=0;offset<items.length;) {
-    let batch=items.slice(offset,offset+LIST_GROUP_BATCH_SIZE);
-    while(!fits({new_category:category,items:batch},listGroupingSchema,INSTRUCTIONS)) {
+    let batch=items.slice(offset,offset+size),data=dataFor(batch);
+    while(!fits(data)) {
       if(batch.length===1) fail('AI_CONTEXT_TOO_LARGE');
       batch=batch.slice(0,Math.ceil(batch.length/2));
+      data=dataFor(batch);
     }
-    batches.push(batch);offset+=batch.length;
+    yield data;
+    offset+=batch.length;
   }
-  if(!context.coverage.requires_narrowing) context.coverage.required_review_calls=batches.length;
-  if(batches.length>remainingCalls) {
-    const capacity=batches.slice(0,remainingCalls).reduce((count,batch)=>count+batch.length,0);
-    Object.assign(context.coverage,{processed:0,partial:true,requires_narrowing:true,budget_limited:true,
-      candidate_limit:capacity,expanded_candidate_limit:capacity});
-    context.items=[];context.refs.length=0;
-    return {actions:[],summary:''};
-  }
+}
+
+export function planListReview(context,requests,remainingCalls) {
+  if(context.coverage.requires_narrowing) return [];
+  // Editor messages include coverage. Reserve enough digits for the final count.
+  context.coverage.required_review_calls=context.items.length;
+  const batches=[...requests];
+  context.coverage.required_review_calls=batches.length;
+  if(batches.length<=remainingCalls) return batches;
+  const capacity=batches.slice(0,remainingCalls).reduce((count,batch)=>count+batch.items.length,0);
+  Object.assign(context.coverage,{processed:0,partial:true,requires_narrowing:true,budget_limited:true,
+    candidate_limit:capacity,expanded_candidate_limit:capacity});
+  context.items=[];context.refs.length=0;
+  return [];
+}
+
+export async function reviewListGrouping(context,category,{ask,fits,remainingCalls,progress,language}) {
+  const selected=new Set();
+  const items=[...new Map(context.items.map(item=>[item.provider_channel_id,modelItem(item)])).values()];
+  const requests=reviewBatches(items,LIST_GROUP_BATCH_SIZE,batch=>({new_category:category,items:batch}),
+    data=>fits(data,listGroupingSchema,INSTRUCTIONS));
+  const batches=planListReview(context,requests,remainingCalls);
   progress?.({stage:'processing',processed:0,total:context.items.length});
   let processed=0;
-  for(const batch of batches) {
-    const reply=await ask({new_category:category,items:batch},listGroupingSchema,INSTRUCTIONS);
-    for(const id of selectedIds(reply.data,batch)) selected.add(id);
-    processed+=batch.length;
+  for(const data of batches) {
+    const reply=await ask(data,listGroupingSchema,INSTRUCTIONS);
+    for(const id of selectedIds(reply.data,data.items)) selected.add(id);
+    processed+=data.items.length;
     progress?.({stage:'processing',processed:processed===items.length?context.items.length:processed,total:context.items.length});
   }
   const actions=selected.size?[

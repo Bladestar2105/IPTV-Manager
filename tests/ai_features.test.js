@@ -32,7 +32,7 @@ beforeEach(() => {
     INSERT INTO user_categories(id,user_id,name) VALUES (1001,701,'My list'),(1002,702,'Private list');
     INSERT INTO user_channels(id,user_category_id,provider_channel_id,sort_order,assignment_origin) VALUES (1101,1001,901,0,'mapping'),(1102,1001,902,1,'manual'),(1103,1002,903,0,'manual');`);
   db.prepare("INSERT INTO settings(key,value) VALUES('ai_policy',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .run(JSON.stringify({enabled:true,allowed_user_ids:[701],functions:['list','cleanup','duplicates','epg','sync']}));
+    .run(JSON.stringify({enabled:true,allowed_user_ids:[701],functions:['list','cleanup','duplicates','epg','sync','search']}));
   db.prepare('INSERT INTO ai_preferences(owner_key,data_json) VALUES(?,?)').run('user:701',JSON.stringify({enabled:true}));
 });
 afterAll(() => { epg?.close(); db?.close(); fs.rmSync(dataDir, {recursive:true,force:true}); });
@@ -142,6 +142,30 @@ describe('authorized AI features', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM ai_changes').get().n).toBe(0);
     expect(db.prepare('SELECT status FROM ai_proposals WHERE id=?').get(proposal.id).status).toBe('pending');
   });
+  it('removes credentials from list planning and review messages, including catalog fields',async()=>{
+    db.prepare('UPDATE provider_channels SET name=?,genre=? WHERE id=901')
+      .run('News Proxy-Authorization: Basic dXNlcjpwYXNz','Sports Cookie: sid=private-a; id=private-b');
+    db.prepare('UPDATE user_categories SET name=? WHERE id=1001').run('TV {"Authorization":"bEaReR private-c"}');
+    const prompt=['Organize channels','Authorization: Bearer private-token Keep sports','access_token=private-d',
+      'Proxy-Authorization: Basic\n private-h','Authoriza\u0000tion: Digest id=x, response=private-i',
+      '{"Authorization":"Bearer private-j","Proxy-Authorization":"Basic private-k"}',
+      'api_key="two private-e words"','Bearer private-f','/hdhr/private-g/lineup.json'].join('\n');
+    const sent=[];
+    await executeFeature(user,{feature:'list',prompt},{infer:async request=>{
+      const data=JSON.parse(request.messages[1].content);
+      sent.push(data);
+      return {data:data.items?{summary:'Ready',actions:[]}:{selection:{type:'live',terms:[],language_terms:[]}}};
+    }});
+    expect(sent).toHaveLength(2);
+    expect(sent[0].list_request).toContain('Organize channels');
+    expect(sent[0].list_request).toContain('Keep sports');
+    expect(sent[1].prompt).toContain('Organize channels');
+    expect(sent[1].items.find(item=>item.provider_channel_id===901)).toMatchObject({
+      name:expect.stringContaining('News'),genre:expect.stringContaining('Sports')
+    });
+    expect(sent[1].categories.find(category=>category.id===1001).name).toContain('TV');
+    expect(JSON.stringify(sent)).not.toMatch(/private-|dXNlcjpwYXNz/);
+  });
   it('only transmits own safe current candidates and invalidates a revoked result', async () => {
     let sent;
     const result = await executeFeature(user,{feature:'list',prompt:'Organize'}, {infer:async request => {
@@ -156,6 +180,30 @@ describe('authorized AI features', () => {
     expect(() => authorizeResult(other,{feature:'list'},result)).toThrow();
     db.prepare('UPDATE user_channels SET authorization_revoked=1 WHERE id=1101').run();
     expect(() => authorizeResult(user,{feature:'list'},result)).toThrow();
+  });
+  it('keeps read and edit permissions separate when checking a mixed batch',async()=>{
+    const {channelRecord,reference,checkReferences}=await import('../src/services/ai/context.js');
+    db.prepare('UPDATE user_channels SET is_hidden=1 WHERE id=1101').run();
+    const hidden=reference(channelRecord(user,701,901,{editing:true,allowHidden:true}),true,true);
+    const visible=reference(channelRecord(user,701,902));
+    const refs=[hidden,visible,hidden];
+    checkReferences(user,701,refs);
+    expect(()=>checkReferences(user,701,[...refs,{...hidden,editing:false}])).toThrow(/AI_SOURCE_UNAVAILABLE/);
+    db.prepare('UPDATE user_channels SET authorization_revoked=1 WHERE id=1101').run();
+    expect(()=>checkReferences(user,701,refs)).toThrow(/AI_SOURCE_UNAVAILABLE/);
+  });
+  it('revokes reads and follow-ups by stored feature but still permits deletion', async () => {
+    const {deleteConversation}=await import('../src/services/ai/library.js');
+    const {conversation_id:id}=await executeFeature(user,{feature:'list',prompt:'Organize'}, {infer:async request=>
+      JSON.parse(request.messages[1].content).items ? {data:{summary:'Ready',actions:[]}} :
+        {data:{selection:{type:'live',terms:[],language_terms:[]}}}});
+    expect(getConversation(user,id).feature).toBe('list');
+    db.prepare("UPDATE settings SET value=? WHERE key='ai_policy'").run(JSON.stringify({enabled:true,allowed_user_ids:[701],functions:['search']}));
+    const forbidden=expect.objectContaining({code:'AI_FORBIDDEN',status:403});
+    expect(()=>getConversation(user,id)).toThrow(forbidden);
+    await expect(executeFeature(user,{feature:'list',conversation_id:id},{infer:()=>{throw new Error('Unexpected inference');}})).rejects.toMatchObject({code:'AI_FORBIDDEN',status:403});
+    expect(deleteConversation(user,id)).toEqual({deleted:true});
+    expect(()=>getConversation(user,id)).toThrow(/AI_NOT_FOUND/);
   });
   it('executes search filters locally and preserves only intended followup changes', async () => {
     const result = await executeFeature(user,{feature:'search',prompt:'News'}, {infer:infer({filters:{query:'News',type:'live'},summary:'News'})});

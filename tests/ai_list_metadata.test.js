@@ -6,7 +6,6 @@ import path from 'node:path';
 const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ai-list-metadata-'));
 process.env.DATA_DIR=dataDir;
 const user={id:701,is_admin:false,provider_access:0};
-const scope={category_id:null,channel_ids:[],selected_ids:[]};
 const movieSelection={type:'movie',terms:[],language_terms:[]};
 let db,context,selection;
 beforeAll(async()=>{
@@ -26,7 +25,7 @@ function movie(id,name,{releaseDate=null,rating=null,provider=801,category=null,
   if(category) db.prepare('INSERT INTO user_channels(id,user_category_id,provider_channel_id,authorization_revoked) VALUES(?,?,?,?)').run(10000+id,category,id,revoked);
 }
 function retrieve(value=movieSelection,payload={},limit=Infinity) {
-  return context.buildContext(user,{feature:'list',...payload},selection.validateListSelection(value,scope),limit);
+  return context.buildContext(user,{feature:'list',...payload},selection.validateListSelection(value),limit);
 }
 
 describe('movie list retrieval evidence',()=>{
@@ -110,9 +109,9 @@ describe('movie list retrieval evidence',()=>{
 
 describe('list plan validation',()=>{
   it('preserves legacy selections and normalizes nullable year fields away',()=>{
-    expect(selection.validateListSelection(movieSelection,scope)).toEqual(movieSelection);
-    expect(selection.validateListSelection({...movieSelection,year_from:null,year_to:null},scope)).toEqual(movieSelection);
-    expect(selection.validateListSelection({...movieSelection,year_from:1980,year_to:1989},scope)).toMatchObject({year_from:1980,year_to:1989});
+    expect(selection.validateListSelection(movieSelection)).toEqual(movieSelection);
+    expect(selection.validateListSelection({...movieSelection,year_from:null,year_to:null})).toEqual(movieSelection);
+    expect(selection.validateListSelection({...movieSelection,year_from:1980,year_to:1989})).toMatchObject({year_from:1980,year_to:1989});
     expect(selection.validateListCategory(null,movieSelection)).toBeNull();
     expect(selection.validateListCategory(undefined,movieSelection)).toBeNull();
     expect(selection.validateListCategory({name:'  Eighties  ',type:'movie'},movieSelection)).toEqual({name:'Eighties',type:'movie'});
@@ -122,7 +121,7 @@ describe('list plan validation',()=>{
     {year_from:1980.5,year_to:1989},{year_from:'1980',year_to:1989},{year_from:1980},
     {year_from:1980,year_to:null},{type:'live',year_from:1980,year_to:1989},
   ])('rejects invalid year filters %#',patch=>{
-    expect(()=>selection.validateListSelection({...movieSelection,...patch},scope)).toThrow(/AI_INVALID_SELECTION/);
+    expect(()=>selection.validateListSelection({...movieSelection,...patch})).toThrow(/AI_INVALID_SELECTION/);
   });
   it.each([{name:'',type:'movie'},{name:'x'.repeat(161),type:'movie'},{name:'https://secret.invalid',type:'movie'},
     {name:'Eighties',type:'live'},{name:'Eighties',type:'movie',extra:true},'Eighties',[]])('rejects unsafe or mismatched destinations %#',value=>{

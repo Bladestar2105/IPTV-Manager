@@ -26,6 +26,12 @@ beforeEach(()=>{
 });
 afterAll(()=>{epg?.close();db?.close();fs.rmSync(dataDir,{recursive:true,force:true});});
 function channels(count){db.transaction(()=>{for(let id=1;id<=count;id++) db.prepare("INSERT INTO provider_channels(id,provider_id,remote_stream_id,name,stream_type) VALUES(?,801,?,?,'live')").run(id,id,`DAZN ${id} HD`);})();}
+function sharedChannels(){
+  db.exec(`INSERT INTO provider_channels(id,provider_id,remote_stream_id,name,stream_type) VALUES
+    (81,802,81,'Shared DAZN','live'),(82,802,82,'Revoked DAZN','live'),(83,802,83,'Other news','live');
+    INSERT INTO user_channels(id,user_category_id,provider_channel_id,granted_by_admin,authorization_revoked) VALUES
+    (1101,1001,81,1,0),(1102,1001,82,1,1),(1103,1001,83,1,0)`);
+}
 const payload={feature:'list',prompt:'Erstelle eine neue Fussball-Liste. Bestehende Listen beibehalten.',language:'de'};
 function inference({review=data=>data.items.map(item=>item.id),plans=[],batches=[]}={}){
   return async request=>{
@@ -42,6 +48,29 @@ function inference({review=data=>data.items.map(item=>item.id),plans=[],batches=
 }
 
 describe('compact new thematic lists',()=>{
+  it('counts shared matches separately before budgeting and proposes only assignable channels',async()=>{
+    channels(80);
+    sharedChannels();
+    const batches=[];
+    const result=await executeFeature(actor,payload,{remainingCalls:()=>1,infer:inference({batches})});
+    expect(result.coverage).toMatchObject({total:80,processed:80,skipped_shared:1,required_review_calls:1,budget_limited:false,requires_narrowing:false});
+    expect(batches).toHaveLength(1);
+    expect(JSON.stringify({batches,result})).not.toContain('Shared DAZN');
+    const assignments=getProposal(actor,result.proposal_id).actions.filter(action=>action.type==='assign_channel');
+    expect(assignments.map(action=>action.provider_channel_id)).toEqual(Array.from({length:80},(_,i)=>i+1));
+  });
+
+  it('skips an explicitly scoped share without review but rejects a revoked source',async()=>{
+    sharedChannels();
+    const batches=[],infer=inference({batches});
+    const result=await executeFeature(actor,{...payload,channel_ids:[81]},{infer});
+    expect(result.coverage).toMatchObject({total:0,processed:0,skipped_shared:1,required_review_calls:0});
+    expect(result.items).toEqual([]);
+    expect(result.proposal_id).toBeUndefined();
+    await expect(executeFeature(actor,{...payload,channel_ids:[81,82]},{infer})).rejects.toThrow(/AI_SOURCE_UNAVAILABLE/);
+    expect(batches).toEqual([]);
+  });
+
   it('reviews 161 candidates in three calls and builds a protected preview with working Apply and Undo',async()=>{
     channels(162);
     db.exec("INSERT INTO user_channels(id,user_category_id,provider_channel_id,custom_name,sort_order,is_hidden) VALUES(1101,1001,1,'Manual DAZN',0,1)");
@@ -104,6 +133,58 @@ describe('compact new thematic lists',()=>{
       return {data:{summary:'Rename',actions:[{type:'rename_channel',user_channel_id:1101,value:'DAZN One'}]}};
     }});
     expect(getProposal(actor,result.proposal_id).actions.map(action=>action.type)).toEqual(['rename_channel']);
+  });
+
+  it('counts size-limited editor batches before spending review calls and reuses the plan on retry',async()=>{
+    channels(40);
+    db.prepare('UPDATE provider_channels SET name=?,genre=?').run('DAZN '+'\\'.repeat(195),'"'.repeat(40));
+    db.transaction(()=>{for(let id=1;id<=40;id++){
+      db.prepare('INSERT INTO user_categories(id,user_id,name) VALUES(?,701,?)').run(2000+id,'"'.repeat(40)+id);
+      db.prepare('INSERT INTO user_channels(id,user_category_id,provider_channel_id) VALUES(?,?,?)').run(11000+id,2000+id,id);
+    }})();
+    db.prepare("UPDATE settings SET value=json_set(value,'$.system_prompt',?) WHERE key='ai_policy'").run('\\'.repeat(4000));
+    let plans=0;
+    const batches=[];
+    const infer=async request=>{
+      expect(JSON.stringify(request.messages).length).toBeLessThanOrEqual(64000);
+      const data=JSON.parse(request.messages[1].content);
+      if(!data.items){plans++;return {data:{selection,new_category:null}};}
+      batches.push(data.items.map(item=>item.provider_channel_id));
+      return {data:{summary:'Rename',actions:[{type:'rename_channel',user_channel_id:data.items[0].user_channel_id,value:'New name'}]}};
+    };
+    const first=await executeFeature(actor,{feature:'list',prompt:'Rename DAZN channels '+'\\'.repeat(1500)},{remainingCalls:()=>1,infer});
+    expect(batches).toEqual([]);
+    expect(first.coverage).toMatchObject({processed:0,total:40,partial:true,requires_narrowing:true,budget_limited:true,
+      required_review_calls:2,candidate_limit:20,expanded_candidate_limit:20});
+    expect(first.items).toEqual([]);
+    expect(first._authorization.refs).toEqual([]);
+    expect(first.proposal_id).toBeUndefined();
+    const retry=await executeFeature(actor,{feature:'list',conversation_id:first.conversation_id,prompt:''},{remainingCalls:()=>2,infer});
+    expect(plans).toBe(1);
+    expect(batches.map(batch=>batch.length)).toEqual([20,20]);
+    expect(batches.flat()).toEqual(Array.from({length:40},(_,i)=>i+1));
+    expect(retry.coverage).toMatchObject({processed:40,total:40,requires_narrowing:false,required_review_calls:2});
+    expect(getProposal(actor,retry.proposal_id).actions).toHaveLength(2);
+  });
+
+  it('fits previously proposed categories into the planned editor calls without adding a late call',async()=>{
+    channels(80);
+    db.prepare('UPDATE provider_channels SET name=?,genre=? WHERE id>40').run('DAZN '+'\\'.repeat(180),'"'.repeat(40));
+    db.prepare("UPDATE settings SET value=json_set(value,'$.system_prompt',?) WHERE key='ai_policy'").run('\\'.repeat(4000));
+    const created=Array.from({length:20},(_,i)=>({type:'create_category',key:'group'+i,name:'"'.repeat(150)+i,category_type:'live'}));
+    const batches=[];
+    const result=await executeFeature(actor,{feature:'list',prompt:'Organize DAZN channels'},{remainingCalls:()=>2,infer:async request=>{
+      expect(JSON.stringify(request.messages).length).toBeLessThanOrEqual(64000);
+      const data=JSON.parse(request.messages[1].content);
+      if(!data.items)return {data:{selection,new_category:null}};
+      batches.push(data);
+      return {data:{summary:'Organize',actions:batches.length===1?created:[{type:'assign_channel',provider_channel_id:data.items[0].provider_channel_id,category_key:'group19'}]}};
+    }});
+    expect(batches.map(data=>data.items.length)).toEqual([40,40]);
+    expect(batches[1].planned_categories.length).toBeLessThan(20);
+    expect(batches[1].planned_categories.at(-1)).toEqual(created.at(-1));
+    expect(result.coverage.required_review_calls).toBe(2);
+    expect(getProposal(actor,result.proposal_id).actions).toHaveLength(21);
   });
 
   it.each([1,4])('preflights bounded messages with %i remaining calls before reviewing long catalog labels',async calls=>{

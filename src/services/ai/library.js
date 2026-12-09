@@ -73,6 +73,7 @@ export function getConversation(actor,id,expectedFeature=null) {
   const row=owned('ai_conversations',actor,id);
   if(row.updated_at<Date.now()-RETENTION_MS) fail('AI_NOT_FOUND',404);
   const feature=row.data.feature||'search';
+  requireAiFeatureAccess(actor,feature);
   if(expectedFeature && feature!==expectedFeature) fail('AI_INVALID_CONVERSATION',409);
   checkReferences(actor,row.user_id,row.data.refs);
   return {id:row.id,user_id:row.user_id,feature,filters:row.data.filters,...(feature==='list'?{list:row.data.list}:{})};

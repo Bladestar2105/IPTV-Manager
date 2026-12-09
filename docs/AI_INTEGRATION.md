@@ -40,11 +40,12 @@ the suggested entries before confirming the list.
 
 The list assistant first interprets the request in one small model call, then
 searches the authorized catalog locally using media type and literal topic,
-brand and language/name clues. Only matching candidates are sent for review;
-the full provider catalog is not sent to the model. A short follow-up such as
+brand and language/name clues. General edits such as reordering can match
+the entire authorized selection. All matching rows can be sent for review
+within the candidate and call limits below. A short follow-up such as
 **“Only German-language channels”** retains the original football task and its
 instructions to preserve other lists. **New list task** clears that context.
-Changing the target user or explicit channel/category scope starts a new task.
+Changing the target user, explicit channels, category or selected overrides starts a new task.
 Each refinement produces a fresh preview; it does not apply or merge an older
 proposal.
 
@@ -52,20 +53,24 @@ The default review limit is 240 candidates. The expanded option allows up to
 2,000 and can consume more usage. The remaining owner/connection/function call
 budget can lower this limit before candidate review starts. If more candidates match, the assistant
 reports the count and asks for a narrower task before reviewing candidates or
-creating a partial list. It does not automatically process the entire catalog
-in paid model calls. Local database searching consumes no model tokens;
+creating a partial list. Local database searching consumes no model tokens;
 planning and candidate review still do. Names and country/category tags are
 language clues, not verification of audio language or current programming.
 Unfamiliar brands or incomplete metadata can leave relevant channels outside
 the selected scope; inspect the preview before confirming.
 New thematic lists use a compact selection of supplied IDs, with up to 80
 candidates per review call. Manager creates the category and assignment proposal
-locally through the existing authorization, preview and Undo checks. Repeated
+locally through the existing authorization, preview and Undo checks. A new
+category can only use sources owned by the target user. Manager reports how
+many matching shared entries it skipped before review. Existing authorized
+shared entries can still be edited in their original lists. Repeated
 appearances of the same source are reviewed once. General editing tasks retain
 the action contract and up to 40 candidates per request. Long escaped labels or
 custom instructions can require smaller batches; the loaded set is checked
-against message and remaining call limits before review starts. Existing connection limits
-still apply. Proposal and Apply capacity is bounded to 4,000 actions, including
+against message and remaining call limits before review starts. Each editor
+batch includes as many of the last 20 proposed category references as fit.
+The budget check does not reserve calls. Concurrent jobs may use the remaining
+quota before review finishes. Proposal and Apply capacity is bounded to 4,000 actions, including
 category creation and assignments. Identical assignments from repeated source
 appearances are combined; conflicting edits are rejected. The accumulated list
 instruction is bounded to 2,000 characters.
@@ -82,8 +87,10 @@ schema through the response format; JSON fallback profiles retain textual
 schema instructions. Responses are validated locally in either case.
 
 When the normal 240-candidate limit is the only obstacle, the result offers
-**Start expanded review** with its required model-call count. This is an
-explicit increase in usage. It reuses the validated task and selection without
+**Expand review of the saved task** with an estimated model-call count. Long
+messages and duplicate sources can change the count once the matches are loaded.
+The higher limit applies to this request only. Any unsent draft stays in the
+editor. The review reuses the validated task and selection without
 another planning call and searches the current authorized catalog again.
 An insufficient hourly call budget has a separate message; increasing the
 candidate limit cannot bypass it. **New list task** restores the economical
@@ -115,7 +122,10 @@ The limit is 4,000 characters. Save rejects non-text values, overlong text and
 control characters other than tabs and line breaks; it never truncates them.
 **Reset to default** edits the field; choose **Save** to persist it. Saving blank
 or whitespace-only text also restores the default. Unrelated policy changes
-retain the saved instructions. Only administrators can read or change this field.
+retain the saved instructions. Only administrators can edit or view this setting
+in Manager. Its contents are sent to the model endpoint, which may be operated
+by a user if personal connections are allowed. Keep secrets and private data
+out of these instructions.
 
 Fixed instructions always precede the editable text: catalog/source content is
 untrusted data, only supplied records and IDs may be used, unsupported facts must
@@ -316,10 +326,16 @@ internal addresses. Metadata/link-local targets stay blocked. DNS addresses
 are checked and pinned to the connection; redirects are rejected. These
 exceptions do not change IPTV-provider network policy.
 
-The model receives only the selected function's bounded titles, sanitized
-descriptions, metadata and reference IDs. Provider credentials, stream URLs,
-headers, DRM data and raw global logs are excluded. Source/model content is
-untrusted and displayed as text. Keys are write-only in the UI and encrypted
+The model receives instructions, the request and a bounded selection of titles,
+descriptions, metadata and reference IDs for the chosen function. Manager
+excludes provider credential fields, stream URLs, headers, DRM data and raw
+global logs. It masks recognizable credentials in free text, including common
+Authorization headers. Avoid secrets in prompts and catalog text because
+arbitrary secrets cannot be detected reliably. If earlier requests contained
+credentials, rotate them and clear affected history before starting a new task.
+Upgrading cannot retract data already sent to a model endpoint.
+
+Source and model content is untrusted and displayed as text. Keys are write-only in the UI and encrypted
 with the existing application encryption key. The server operator can access
 application secrets; this is not encryption against the operator.
 

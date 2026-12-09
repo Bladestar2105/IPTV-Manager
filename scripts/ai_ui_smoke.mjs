@@ -358,7 +358,7 @@ try {
   assert.equal(await page.locator('#ai-work-status').getAttribute('data-i18n'), 'ai_queued', 'submission must show progress before the server responds');
   assert.equal(await page.locator('#ai-work-progress .spinner-border').isVisible(), true);
   assert.equal(await page.locator('#ai-run').isDisabled(), true);
-  for (const id of ['connection', 'feature', 'user', 'channel-ids', 'category-id', 'new-search', 'new-list', 'save-policy', 'save-preference', 'delete-connection', 'clear-history', 'discover', 'test', 'finish']) {
+  for (const id of ['connection', 'feature', 'user', 'channel-ids', 'category-id', 'override', 'new-search', 'new-list', 'save-policy', 'save-preference', 'delete-connection', 'clear-history', 'discover', 'test', 'finish']) {
     assert.equal(await page.locator(`#ai-${id}`).isDisabled(), true, `${id} cannot abandon an in-flight job submission`);
   }
   await page.locator('#nav-ai').click();
@@ -445,18 +445,22 @@ try {
   assert.equal(await page.locator('#ai-apply').count(), 0, 'narrowing has no partial proposal to apply');
   assert.match(await page.locator('#ai-result').innerText(), /Create Fussball from Live-TV/);
   assert.equal(await page.locator('#ai-review-more').isVisible(), true, 'an affordable matching set offers explicit expanded review');
-  assert.match(await page.locator('#ai-review-more').innerText(), /18/);
+  assert.match(await page.locator('#ai-review-more').innerText(), /18 estimated model calls/);
   await page.locator('#ai-prompt').fill('Only German-language channels');
   await page.locator('#ai-run').click();
   await page.locator('#ai-result [data-i18n="ai_narrowList"]').waitFor();
   assert.equal(requests.filter(r => r.path === '/jobs' && r.method === 'POST').at(-1).body.conversation_id, 'list-one', 'list refinements preserve their original task');
-  nextJobResult = {feature: 'list', summary: 'Expanded candidates reviewed', conversation_id: 'list-expanded', coverage: {processed: 694, total: 694, partial: false}};
+  nextJobResult = {feature: 'list', summary: 'Expanded candidates reviewed', conversation_id: 'list-expanded', coverage: {processed: 694, total: 694, partial: false, skipped_shared: 3}};
+  await page.locator('#ai-prompt').fill('Unsent refinement');
   await page.locator('#ai-review-more').click();
   await page.getByText('Expanded candidates reviewed', {exact: true}).waitFor();
+  assert.match(await page.locator('#ai-result').innerText(), /Shared entries skipped[^\n]*3/i);
   const expandedListInput = requests.filter(r => r.path === '/jobs' && r.method === 'POST').at(-1).body;
   assert.equal(expandedListInput.conversation_id, 'list-one');
   assert.equal(expandedListInput.full_list, true);
   assert.equal(expandedListInput.prompt, '', 'expanded review reuses the validated plan without paying for another planning request');
+  assert.equal(await page.locator('#ai-prompt').inputValue(), 'Unsent refinement', 'reviewing the saved plan preserves the unsent draft');
+  assert.equal(await page.locator('#ai-full-list').isChecked(), false, 'one expanded review does not increase the cost of future requests');
   await page.locator('#ai-new-list').click();
   assert.equal(await page.locator('#ai-prompt').inputValue(), '');
   assert.equal(await page.locator('#ai-full-list').isChecked(), false, 'a new task restores the economical default');
@@ -475,6 +479,14 @@ try {
   await page.locator('#ai-run').click();
   await page.locator('#ai-result [data-i18n="ai_narrowList"]').waitFor();
   assert.equal(requests.filter(r => r.path === '/jobs' && r.method === 'POST').at(-1).body.conversation_id, undefined, 'changing explicit category scope clears prior list intent');
+  await page.locator('#ai-override').fill('42');
+  assert.equal(await page.locator('#ai-review-more').count(), 0, 'changed permissions invalidate the saved review plan');
+  await page.locator('#ai-run').click();
+  await page.locator('#ai-result [data-i18n="ai_narrowList"]').waitFor();
+  const changedScope = requests.filter(r => r.path === '/jobs' && r.method === 'POST').at(-1).body;
+  assert.deepEqual(changedScope.selected_ids, [42]);
+  assert.equal(changedScope.conversation_id, undefined, 'changed protected IDs start a new list task');
+  await page.locator('#ai-override').fill('');
   await page.locator('#ai-category-id').fill('');
   nextJobResult = null;
   await page.locator('#ai-channel-ids').fill('5,6');

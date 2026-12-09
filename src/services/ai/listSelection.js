@@ -32,7 +32,7 @@ function redundantYearClue(term,from,to) {
   if(decade<100) decade=Math.floor(from/100)*100+decade;
   return from>=decade && to<=decade+9;
 }
-export function validateListSelection(value,scope) {
+export function validateListSelection(value) {
   if(!value || typeof value!=='object' || Array.isArray(value) || Object.keys(value).some(key=>!['type','terms','language_terms','year_from','year_to'].includes(key)) ||
     !['type','terms','language_terms'].every(key=>Object.hasOwn(value,key)) || ![null,'live','movie','series'].includes(value.type)) fail('AI_INVALID_SELECTION');
   const selection={type:value.type};
@@ -45,7 +45,6 @@ export function validateListSelection(value,scope) {
     selection.year_from=value.year_from;selection.year_to=value.year_to;
     selection.terms=selection.terms.filter(term=>!redundantYearClue(term,value.year_from,value.year_to));
   }
-  if(!selection.type && !selection.terms.length && !selection.language_terms.length && !scope.category_id && !scope.channel_ids.length) fail('AI_INVALID_SELECTION');
   return selection;
 }
 

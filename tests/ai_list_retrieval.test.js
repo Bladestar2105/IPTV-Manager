@@ -10,6 +10,7 @@ const other={id:702,is_admin:false,provider_access:0};
 let db,executeFeature,getConversation,authorizeResult;
 const request='Erstelle eine Liste "Fussball" mit allen relevanten Sendern in Live-TV. Lösche oder ändere keine anderen Listen!';
 const football={type:'live',terms:['DAZN','Sky Bundesliga','Fussball'],language_terms:[]};
+const unfiltered={type:null,terms:[],language_terms:[],year_from:null,year_to:null};
 
 beforeAll(async()=>{
   const main=await import('../src/database/db.js');db=main.default;main.initDb(true);
@@ -37,13 +38,48 @@ function model(selection,{review=()=>({summary:'Reviewed',actions:[]}),plans=[]}
   return async input=>{
     const data=JSON.parse(input.messages[1].content);
     expect(JSON.stringify(input.messages).length).toBeLessThanOrEqual(64000);
-    if(!data.items) {plans.push(data);return {data:{selection},model:'fixture'};}
+    if(!data.items) {plans.push(data);return {data:{selection,new_category:null},model:'fixture'};}
     expect(data.items.length).toBeLessThanOrEqual(80);
     return {data:review(data),model:'fixture'};
   };
 }
 
 describe('planned list retrieval',()=>{
+  it('reviews only authorized entries for an editor request without retrieval clues',async()=>{
+    channel(1,'News',{category:1001});
+    channel(2,'Movie',{type:'movie'});
+    channel(3,'Private',{provider:802,category:1002});
+    channel(4,'Revoked',{category:1001,revoked:1});
+    channel(5,'Arts',{provider:802,category:1001,grant:1});
+    db.prepare('UPDATE user_channels SET sort_order=1 WHERE id=10005').run();
+    const seen=[];
+    const result=await executeFeature(user,{feature:'list',prompt:'Alphabetize entries within each list'},{infer:model(unfiltered,{review:data=>{
+      seen.push(...data.items.map(item=>item.provider_channel_id));
+      return {summary:'Alphabetize',actions:[
+        {type:'reorder_channel',user_channel_id:10005,value:0},
+        {type:'reorder_channel',user_channel_id:10001,value:1}
+      ]};
+    }})});
+    expect(seen).toEqual([1,2,5]);
+    expect(result.coverage).toMatchObject({processed:3,total:3,partial:false});
+    expect(result.proposal_id).toBeTruthy();
+  });
+
+  it('can propose an edit to a selected hidden entry without retrieval clues',async()=>{
+    channel(1,'News',{category:1001,custom:'Old name'});
+    db.prepare('UPDATE user_channels SET is_hidden=1 WHERE id=10001').run();
+    const result=await executeFeature(user,{feature:'list',prompt:'Rename the selected entry',selected_ids:[10001]},{infer:model(unfiltered,{review:data=>{
+      expect(data.protections.selected_ids).toEqual([10001]);
+      return {summary:'Rename',actions:[{type:'rename_channel',user_channel_id:10001,value:'New name'}]};
+    }})});
+    expect(result.proposal_id).toBeTruthy();
+  });
+
+  it('still requires a matching media type for a new thematic category',async()=>{
+    const infer=async()=>({data:{selection:unfiltered,new_category:{name:'Football',type:'live'}}});
+    await expect(executeFeature(user,{feature:'list',prompt:request},{infer})).rejects.toThrow(/AI_INVALID_SELECTION/);
+  });
+
   it('finds every late matching live variant before paging while preserving catalog authorization and preview/Undo',async()=>{
     irrelevant(2100);
     channel(3001,'DE | DAZN 1 HD');channel(3002,'DE | DAZN 1 FHD');channel(3003,'DE | Sky Bundesliga 2 UHD');
@@ -87,11 +123,15 @@ describe('planned list retrieval',()=>{
     expect(another.list_request).not.toContain('deutschsprachige');
   });
 
-  it.each([[false,241,240],[true,2001,2000]])('stops before review inference when matches exceed the review budget (full=%s)',async(full,count,limit)=>{
+  it.each([
+    [false,241,240,football],
+    [true,2001,2000,football],
+    [false,241,240,unfiltered],
+  ])('stops before review inference when matches exceed the review budget (full=%s) %#',async(full,count,limit,selection)=>{
     db.transaction(()=>{for(let i=1;i<=count;i++) channel(i,`DAZN ${i}`);})();
     let calls=0;
     const result=await executeFeature(user,{feature:'list',prompt:request,full_list:full,offset:80},{infer:async input=>{
-      calls++;expect(JSON.parse(input.messages[1].content).items).toBeUndefined();return {data:{selection:football}};
+      calls++;expect(JSON.parse(input.messages[1].content).items).toBeUndefined();return {data:{selection}};
     }});
     expect(calls).toBe(1);
     expect(result.coverage).toMatchObject({total:count,processed:0,offset:0,partial:true,next_offset:null,requires_narrowing:true,candidate_limit:limit});
@@ -270,13 +310,12 @@ describe('planned list retrieval',()=>{
   });
 
   it.each([
-    {type:null,terms:[],language_terms:[]},
     {type:'program',terms:['DAZN'],language_terms:[]},
     {type:'live',terms:[''],language_terms:[]},
     {type:'live',terms:['x'.repeat(81)],language_terms:[]},
     {type:'live',terms:Array(17).fill('DAZN'),language_terms:[]},
     {type:'live',terms:['DAZN'],language_terms:[],sql:'1=1'},
-  ])('rejects invalid or unbounded planner criteria %#',async selection=>{
+  ])('rejects invalid planner criteria %#',async selection=>{
     channel(1,'DAZN');
     await expect(executeFeature(user,{feature:'list',prompt:request},{infer:model(selection)})).rejects.toThrow(/AI_INVALID_SELECTION/);
     expect(db.prepare('SELECT COUNT(*) AS n FROM ai_conversations').get().n).toBe(0);

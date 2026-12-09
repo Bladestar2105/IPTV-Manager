@@ -1,4 +1,5 @@
 import { expiryEpoch } from '../../utils/stalker.js';
+import { redactUrl } from '../../utils/helpers.js';
 import { createHash } from 'node:crypto';
 import db from '../../database/db.js';
 import epgDb from '../../database/epgDb.js';
@@ -49,14 +50,19 @@ export function ids(value = [], max = MAX_CANDIDATES) {
 }
 export function safeText(value, max = 500) {
   if (typeof value !== 'string') return '';
-  return value.slice(0, max * 3)
+  const text=value.slice(0, max * 3)
+    .replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+    // Consume the credential with its scheme. Digest and cookie headers can span
+    // multiple fields, so mask the rest of the line when the boundary is unclear.
+    .replace(/\b(?:proxy-)?authorization["']?\s*[:=]\s*(?:(?:bearer|basic)\s+[\w.~+/-]+=*(?=\s|$)|[^\n]*)/gi, '[redacted]')
+    .replace(/\bcookie["']?\s*[:=]\s*[^\n]*/gi, '[redacted]')
+    .replace(/\bBearer\s+\S+/gi, '[redacted]')
+    .replace(/\b(?:password|passwd|api[_ -]?key|(?:(?:access|refresh|id)[_-]?)?token|(?:client[_-]?)?secret)["']?\s*[:=]\s*(?:["'][^\n]*|[^\s,;]+)/gi, '[redacted]')
     .replace(/(?:https?|rtsp|rtmp|file):\/\/[^\s<>"']+/gi, '[redacted]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted]')
-    .replace(/\b(?:password|passwd|api[_ -]?key|token|authorization|secret)\s*[:=]\s*[^\s,;]+/gi, '[redacted]')
-    .replace(/\bBearer\s+\S+/gi, '[redacted]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[redacted]')
-    .replace(/\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, '[redacted]')
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').slice(0, max);
+    .replace(/\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, '[redacted]');
+  return (/[/?&]/.test(text)?redactUrl(text):text).slice(0, max);
 }
 export function targetUser(actor, userId) {
   const id = positiveId(userId ?? (actor.is_admin ? null : actor.id));
@@ -68,28 +74,37 @@ export function targetUser(actor, userId) {
 }
 
 // Correlating the category check avoids catalog-by-category probes when counting rows.
+const channelFrom = `FROM provider_channels pc JOIN providers p ON p.id=pc.provider_id
+  LEFT JOIN user_channels uc ON uc.provider_channel_id=pc.id
+    AND EXISTS (SELECT 1 FROM user_categories owner_cat WHERE owner_cat.id=uc.user_category_id AND owner_cat.user_id=@userId)
+  LEFT JOIN user_categories cat ON cat.id=uc.user_category_id
+  LEFT JOIN epg_channel_mappings map ON map.provider_channel_id=pc.id`;
 const channelSelect = `SELECT pc.id AS provider_channel_id, pc.provider_id, pc.name, pc.stream_type,
   pc.epg_channel_id, pc.plot, pc.genre, pc.episode_run_time, pc.original_category_id,
   uc.id AS user_channel_id, uc.user_category_id, uc.custom_name, uc.sort_order,
   uc.is_hidden, uc.assignment_origin, uc.mapping_id, uc.granted_by_admin, uc.authorization_revoked,
   cat.name AS category_name, cat.is_adult, map.epg_channel_id AS manual_epg_id
-  FROM provider_channels pc JOIN providers p ON p.id=pc.provider_id
-  LEFT JOIN user_channels uc ON uc.provider_channel_id=pc.id
-    AND EXISTS (SELECT 1 FROM user_categories owner_cat WHERE owner_cat.id=uc.user_category_id AND owner_cat.user_id=@userId)
-  LEFT JOIN user_categories cat ON cat.id=uc.user_category_id
-  LEFT JOIN epg_channel_mappings map ON map.provider_channel_id=pc.id`;
+  ${channelFrom}`;
 
-export function channelRecord(actor, userId, channelId, { editing = false, assignmentId = null, allowHidden = false } = {}) {
-  targetUser(actor, userId);
+function prepareChannelLookup(editing) {
   const condition = editing
     ? '(p.user_id=@userId OR uc.granted_by_admin=1)'
     : 'uc.id IN (SELECT id FROM authorized_user_channels) AND uc.is_hidden=0';
-  const rows = db.prepare(`${channelSelect} WHERE pc.id=@channelId AND ${condition}
+  return db.prepare(`${channelSelect} WHERE pc.id=@channelId AND ${condition}
     AND (@assignmentId IS NULL OR uc.id=@assignmentId)
-    ORDER BY uc.id`).all({ userId, channelId: positiveId(channelId), admin: actor.is_admin ? 1 : 0, assignmentId });
+    ORDER BY uc.id`);
+}
+
+function lookupChannel(statement, userId, channelId, assignmentId = null, allowHidden = false) {
+  const rows = statement.all({ userId, channelId: positiveId(channelId), assignmentId });
   const row = rows.find(row => !row.authorization_revoked && (allowHidden || !row.is_hidden));
   if (!row) fail('AI_SOURCE_UNAVAILABLE', 409);
   return row;
+}
+
+export function channelRecord(actor, userId, channelId, { editing = false, assignmentId = null, allowHidden = false } = {}) {
+  targetUser(actor, userId);
+  return lookupChannel(prepareChannelLookup(editing), userId, channelId, assignmentId, allowHidden);
 }
 
 export function publicChannel(row) {
@@ -113,8 +128,11 @@ export function reference(row, editing = false, allowHidden = false) {
 export function checkReferences(actor, userId, refs, { version = true } = {}) {
   targetUser(actor, userId);
   if (!Array.isArray(refs) || refs.length > MAX_CANDIDATES * 3) fail('AI_INVALID_RESULT');
+  // Reuse statements within this synchronous check. Every lookup still reads current grants.
+  let read, edit;
   for (const ref of refs) {
-    const row = channelRecord(actor, userId, ref.channel_id, {editing:ref.editing,assignmentId:ref.assignment_id,allowHidden:ref.allow_hidden});
+    const statement = ref.editing ? (edit ??= prepareChannelLookup(true)) : (read ??= prepareChannelLookup(false));
+    const row = lookupChannel(statement, userId, ref.channel_id, ref.assignment_id, ref.allow_hidden);
     if (version && ref.hash !== hash(row)) fail('AI_STALE_SOURCE', 409);
   }
   if(version) checkMetadataReferences(refs);
@@ -130,7 +148,7 @@ export function checkMetadataReferences(refs) {
   }
 }
 
-export function buildContext(actor, payload, selection = null, candidateLimit = Infinity) {
+export function buildContext(actor, payload, selection = null, candidateLimit = Infinity, {assignableOnly=false} = {}) {
   const userId = targetUser(actor, payload.user_id);
   const selectedIds = ids(payload.selected_ids);
   const channelIds = ids(payload.channel_ids ?? (payload.provider_channel_id ? [payload.provider_channel_id] : []));
@@ -153,8 +171,8 @@ export function buildContext(actor, payload, selection = null, candidateLimit = 
   if (payload.category_id) { params.categoryId=positiveId(payload.category_id); clauses.push('uc.user_category_id=@categoryId'); }
   if(selection) {
     if(channelIds.length) {
-      const scoped=db.prepare(`${channelSelect} WHERE ${clauses.join(' AND ')}`).all(params);
-      if(channelIds.some(id=>!scoped.some(row=>row.provider_channel_id===id))) fail('AI_SOURCE_UNAVAILABLE',409);
+      const scoped=new Set(db.prepare(`SELECT DISTINCT pc.id ${channelFrom} WHERE ${clauses.join(' AND ')}`).pluck().all(params));
+      if(channelIds.some(id=>!scoped.has(id))) fail('AI_SOURCE_UNAVAILABLE',409);
     }
     if(selection.type) {params.selectionType=selection.type;clauses.push('pc.stream_type=@selectionType');}
     for(const key of ['terms','language_terms']) if(selection[key].length) {
@@ -171,8 +189,14 @@ export function buildContext(actor, payload, selection = null, candidateLimit = 
       clauses.push("pc.stream_type='movie' AND ai_movie_year(pc.releaseDate,pc.name) BETWEEN @yearFrom AND @yearTo");
     }
   }
-  const sql = `${channelSelect} WHERE ${clauses.join(' AND ')}`;
-  const total = db.prepare(`SELECT COUNT(*) AS total FROM (${sql})`).get(params).total;
+  // An existing grant permits editing that assignment, but cannot create another one.
+  const where = clauses.join(' AND ');
+  const counts = assignableOnly
+    ? 'COUNT(*) FILTER (WHERE p.user_id=@userId) AS total, COUNT(*) FILTER (WHERE p.user_id IS NOT @userId) AS skipped_shared'
+    : 'COUNT(*) AS total';
+  const coverageCounts = db.prepare(`SELECT ${counts} ${channelFrom} WHERE ${where}`).get(params);
+  const {total} = coverageCounts;
+  const sql = `${channelSelect} WHERE ${where}${assignableOnly?' AND p.user_id=@userId':''}`;
   const reviewLimit=payload.full_list===true?MAX_CANDIDATES:240;
   const expandedCandidateLimit=Math.min(MAX_CANDIDATES,candidateLimit);
   const limit=Math.min(reviewLimit,selection?expandedCandidateLimit:MAX_CANDIDATES);
@@ -186,7 +210,7 @@ export function buildContext(actor, payload, selection = null, candidateLimit = 
   const metadata=new Map(movieIds.length?db.prepare(`SELECT id,rating,releaseDate FROM provider_channels WHERE id IN (${movieIds.map(()=>'?').join(',')})`).all(...movieIds).map(({id,...value})=>[id,value]):[]);
   const refs = rows.map(row=>({...reference(row,editing,Boolean(row.is_hidden)),...(metadata.has(row.provider_channel_id)?{metadata_hash:hash(metadata.get(row.provider_channel_id))}:{})}));
   return { userId,rows,refs,categories,items:rows.map(row=>({...publicChannel(row),...(metadata.has(row.provider_channel_id)?movieMetadata(metadata.get(row.provider_channel_id),row.name):{})})),
-    coverage:{processed:rows.length,total,offset,partial:offset>0||offset+rows.length<total,next_offset:!selection&&offset+rows.length<total?offset+rows.length:null,
+    coverage:{processed:rows.length,...coverageCounts,offset,partial:offset>0||offset+rows.length<total,next_offset:!selection&&offset+rows.length<total?offset+rows.length:null,
       ...(selection?{requires_narrowing:requiresNarrowing,candidate_limit:limit,review_limit:reviewLimit,
         expanded_candidate_limit:expandedCandidateLimit,budget_limited:total>candidateLimit}:{})} };
 }

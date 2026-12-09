@@ -61,8 +61,8 @@ See [setup, data boundaries and limits](AI_INTEGRATION.md).
 | POST | `/api/ai/changes/:id/undo` | Conditionally restore only the recorded changed fields. |
 | GET / POST | `/api/ai/rules` | List personal rules (`user_id` for administrators) or save a rule from an applied rename. |
 | PUT / DELETE | `/api/ai/rules/:id` | Update/enable or delete a confirmed literal rule. Name and enabled-state updates survive history expiry; transformation changes require an available applied rename. |
-| GET / DELETE | `/api/ai/conversations/:id` | Read structured search criteria or delete a conversation. |
-| POST | `/api/ai/conversations/:id/messages` | Enqueue a search follow-up for the stored target user. |
+| GET / DELETE | `/api/ai/conversations/:id` | Read a search or list conversation with current feature permission. Owners can still delete it after feature access is revoked. |
+| POST | `/api/ai/conversations/:id/messages` | Enqueue a follow-up using the stored feature and target user. |
 | GET | `/api/ai/enrichments/:id` | Read the marked derived description and its current original. |
 | GET | `/api/ai/channels/:id/programs` | Select an authorized EPG description for a provider channel; optional `user_id`/`timezone`, up to 100 programs in the next 24 hours, no model request. |
 | GET | `/api/ai/usage` | Up to 200 recent request records, token counts and explicit unknown prices. |
@@ -165,12 +165,13 @@ list/cleanup cannot carry them. Feature revocation after preview rejects Apply.
 
 For a prompted `list` request, one bounded planning call derives literal topic,
 channel-brand and language/name clues. The server searches the authorized
-catalog locally before limiting candidates; unrelated catalog rows are never
-sent to the model. The selection is based on naming clues, not verified audio
+catalog locally before limiting candidates. General edits without retrieval
+filters can include the entire authorized scope within the review limits. The selection is based on naming clues, not verified audio
 language, broadcasts or an exhaustive semantic classification.
 `list` results include `selection`, `list_request` and `conversation_id`.
-Send that conversation ID with a refinement to retain the original task and
-its constraints; omit it to start a new task. Search and list conversations
+Send that conversation ID with a refinement and repeat the original explicit
+scope (category, channel IDs and selected overrides). A changed scope requires
+a new task without the conversation ID. Search and list conversations
 are separate, user-bound states. A refinement creates a fresh proposal and
 does not apply or merge a previous one.
 For a list continuation with an empty `prompt`, the saved request and validated
@@ -199,9 +200,12 @@ Planned lists do not offer automatic next-page inference. Local retrieval has
 no model-token cost; the planning and candidate-review requests consume the
 existing connection budget and may incur provider usage.
 New thematic category plans use a compact selected-ID answer and server-built
-category/assignment actions. Other list edits retain the full action contract.
-Loaded compact requests are partitioned to fit message limits before any review
-call; unusually long escaped labels or custom instructions can increase
+category/assignment actions. Only sources owned by the target user are eligible
+for new assignments. For these plans, `coverage.skipped_shared` counts matching
+shared rows excluded before candidate and budget checks. Other list edits retain
+the full action contract and can still edit existing authorized assignments.
+Loaded requests for both paths are partitioned to fit message limits before any
+review call. Unusually long escaped labels or custom instructions can increase
 `required_review_calls`. Counts for a set not yet loaded are an estimate.
 Planned lists retain at most 2,000 characters of accumulated instruction. An invalid or oversized selection
 fails validation rather than widening scope or replaying requests.

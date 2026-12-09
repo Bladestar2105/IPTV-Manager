@@ -7,7 +7,7 @@ import { validateFilters, timezoneName, searchLocally, verifyPrograms, epgEviden
 import { localDiagnosis, unknownDiagnostics } from './diagnostics.js';
 import { listScope, listRequest, validateListSelection, validateListCategory, listSelectionSchema, LIST_PLANNING_INSTRUCTIONS } from './listSelection.js';
 import { getSystemPrompt } from './prompts.js';
-import { LIST_GROUP_BATCH_SIZE, reviewListGrouping } from './listGrouping.js';
+import { LIST_GROUP_BATCH_SIZE, planListReview, reviewBatches, reviewListGrouping } from './listGrouping.js';
 
 const string=(max=200)=>({type:'string',maxLength:max});
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
@@ -185,14 +185,14 @@ export async function executeFeature(actor,payload,{infer,signal,progress,remain
       selection=reply.data.selection;
       newCategory=reply.data.new_category;
     }
-    selection=validateListSelection(selection,scope);
+    selection=validateListSelection(selection);
     list={request,selection,scope,new_category:validateListCategory(newCategory,selection)};
     payload={...payload,prompt:request};
   }
   const reviewBatchSize=list?.new_category?LIST_GROUP_BATCH_SIZE:LIST_REVIEW_BATCH_SIZE;
   const availableCalls=list&&remainingCalls?Math.max(0,remainingCalls()):Infinity;
   const candidateLimit=availableCalls*reviewBatchSize;
-  const context=buildContext(actor,payload,list?.selection,candidateLimit);
+  const context=buildContext(actor,payload,list?.selection,candidateLimit,{assignableOnly:Boolean(list?.new_category)});
   if(list) context.coverage.required_review_calls=Math.ceil(context.coverage.total/reviewBatchSize);
   const result={feature:payload.feature,summary:'',coverage:context.coverage,
     _authorization:{owner_key:ownerKey(actor),user_id:context.userId,refs:context.refs},
@@ -223,25 +223,30 @@ export async function executeFeature(actor,payload,{infer,signal,progress,remain
     const actions=[],summaries=[],unchangedSummaries=[],assignments=new Set();
     const instructions=EDIT_RULES+' Return only required list edits. Keep summary under 30 words. For duplicates only hide_channel actions on clear duplicates; preserve regional, language and time-shift differences. Technical labels in names are clues, not measured quality. Reuse planned_categories keys without declaring them again; new categories require unique keys.'+
       (payload.feature==='list'?' For thematic list suggestions, use channel names and general knowledge of channel brands, not only literal keyword matches. Evaluate every supplied record and include every matching numbered or quality variant. This permission is only for proposed grouping, not claims about current broadcasts, rights or availability.':'');
-    // Planned lists review only a complete bounded match set; legacy editor actions keep paging.
-    progress?.({stage:'processing',processed:0,total:context.items.length});
-    for(let i=0;i<context.items.length;) {
-      // Planned grouping needs room for assignments plus category declarations in the 2048-token reply.
-      let batch=context.items.slice(i,i+(list?LIST_REVIEW_BATCH_SIZE:80)),data;
-      while(true) {
-        const batchIds=new Set(batch.map(item=>item.user_channel_id));
-        const relevant=context.categories.filter(cat=>batch.some(item=>item.category_id===cat.id));
-        const categories=[...relevant,...context.categories.filter(cat=>!relevant.includes(cat)).slice(0,20)]
-          .map(cat=>({id:cat.id,name:safeText(cat.name,40),type:cat.type}));
-        data={items:batch.map(item=>listModelItem(item,payload.feature)),categories,category_coverage:{shown:categories.length,total:context.categories.length},
-          protections:{keep_first:protect.keep_first,selected_ids:protect.selected_ids.filter(id=>batchIds.has(id)),pinned_ids:protect.pinned_ids.filter(id=>batchIds.has(id))},coverage:context.coverage,
-          planned_categories:actions.filter(action=>action.type==='create_category').slice(-20),
-          groups:groups?.filter(group=>group.items.some(item=>batch.includes(item))).map(group=>({id:group.id,count:group.count,classification:group.classification,
-            representative:group.representative?listModelItem(group.representative,'duplicates'):null,user_channel_ids:group.items.filter(item=>batchIds.has(item.user_channel_id)).map(item=>item.user_channel_id)}))};
-        if(JSON.stringify(requestFor(data,proposalSchema(payload.feature),instructions).messages).length<=64000||batch.length===1) break;
-        batch=batch.slice(0,Math.ceil(batch.length/2));
+    const schema=proposalSchema(payload.feature);
+    const fits=data=>JSON.stringify(requestFor(data,schema,instructions).messages).length<=64000;
+    const plannedCategories=()=>actions.filter(action=>action.type==='create_category').slice(-20);
+    const requests=reviewBatches(context.items,list?LIST_REVIEW_BATCH_SIZE:80,batch=>{
+      const batchIds=new Set(batch.map(item=>item.user_channel_id));
+      const relevant=context.categories.filter(cat=>batch.some(item=>item.category_id===cat.id));
+      const categories=[...relevant,...context.categories.filter(cat=>!relevant.includes(cat)).slice(0,20)]
+        .map(cat=>({id:cat.id,name:safeText(cat.name,40),type:cat.type}));
+      return {items:batch.map(item=>listModelItem(item,payload.feature)),categories,category_coverage:{shown:categories.length,total:context.categories.length},
+        protections:{keep_first:protect.keep_first,selected_ids:protect.selected_ids.filter(id=>batchIds.has(id)),pinned_ids:protect.pinned_ids.filter(id=>batchIds.has(id))},coverage:context.coverage,
+        planned_categories:list?[]:plannedCategories(),
+        groups:groups?.filter(group=>group.items.some(item=>batch.includes(item))).map(group=>({id:group.id,count:group.count,classification:group.classification,
+          representative:group.representative?listModelItem(group.representative,'duplicates'):null,user_channel_ids:group.items.filter(item=>batchIds.has(item.user_channel_id)).map(item=>item.user_channel_id)}))};
+    },fits);
+    const batches=list?planListReview(context,requests,availableCalls):requests;
+    let processed=0;
+    progress?.({stage:'processing',processed,total:context.items.length});
+    for(const data of batches) {
+      if(list) {
+        // Earlier replies can add category keys. Keep the newest ones that fit the agreed batch.
+        data.planned_categories=plannedCategories();
+        while(data.planned_categories.length&&!fits(data)) data.planned_categories.shift();
       }
-      const reply=await ask(data,proposalSchema(payload.feature),instructions);
+      const reply=await ask(data,schema,instructions);
       validateProposalCandidates(reply.data.actions,data.items,data.categories.map(category=>category.id),data.planned_categories);
       // A later batch may repeat a planned declaration. Reuse only an identical
       // declaration; conflicting keys still fail normal proposal validation.
@@ -257,8 +262,8 @@ export async function executeFeature(actor,payload,{infer,signal,progress,remain
       });
       actions.push(...batchActions);
       (batchActions.length||payload.feature!=='list'?summaries:unchangedSummaries).push(safeText(reply.data.summary,1000));
-      i+=batch.length;
-      progress?.({stage:'processing',processed:i,total:context.items.length});
+      processed+=data.items.length;
+      progress?.({stage:'processing',processed,total:context.items.length});
     }
     result.summary=(summaries.length?summaries:unchangedSummaries).join('\n').slice(0,2000);
     if(list && !context.items.length) result.summary=context.coverage.requires_narrowing?'Too many matching candidates; narrow the list request or select a smaller scope.':'No matching candidates were found for these local selection clues.';
