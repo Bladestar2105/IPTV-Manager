@@ -7,8 +7,8 @@ export class ChannelMatcher extends ChannelMatcherScoring {
   match(iptvChannelName, providedEpgId = null) {
     // 0. Wenn eine tvg-id aus der Playlist vorliegt, versuche einen exakten Match auf diese ID
     if (providedEpgId) {
-      const lowerEpgId = providedEpgId.toLowerCase();
-      const exactEpgIdMatch = this.epgIdIndex.get(lowerEpgId);
+      const exactEpgIdMatch = this.exactEpgIdIndex.get(providedEpgId)
+        || this.epgIdIndex.get(providedEpgId.toLowerCase());
       if (exactEpgIdMatch) {
         return {
           epgChannel: exactEpgIdMatch,
@@ -223,8 +223,8 @@ export class ChannelMatcher extends ChannelMatcherScoring {
 
     // 0. Wenn eine tvg-id aus der Playlist vorliegt, versuche einen exakten Match auf diese ID
     if (providedEpgId) {
-      const lowerEpgId = providedEpgId.toLowerCase();
-      const exactEpgIdMatch = this.epgIdIndex.get(lowerEpgId);
+      const exactEpgIdMatch = this.exactEpgIdIndex.get(providedEpgId)
+        || this.epgIdIndex.get(providedEpgId.toLowerCase());
       if (exactEpgIdMatch) {
         allCandidates.push({
           epgChannel: exactEpgIdMatch,

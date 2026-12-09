@@ -190,13 +190,13 @@ export function resolveStageSweepIntervalMs(raw = process.env.EPG_STAGE_SWEEP_IN
 export function startEpgStageMaintenance(stageDatabase, intervalMs = resolveStageSweepIntervalMs()) {
     const run = () => {
         const dropped = dropOrphanedStagingTables(stageDatabase);
-        if (dropped > 0) console.info(`🧹 Removed ${dropped} orphaned EPG staging table(s)`);
+        if (dropped > 0) console.info(`Removed ${dropped} orphaned EPG staging table(s)`);
         const revived = resetAbandonedEpgImports(stageDatabase);
-        if (revived > 0) console.info(`🧹 Re-enabled ${revived} EPG source(s) whose import had died`);
+        if (revived > 0) console.info(`Re-enabled ${revived} EPG source(s) whose import had died`);
     };
     const timer = setInterval(run, intervalMs);
     timer.unref?.();
-    console.info(`🧾 EPG staging maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
+    console.info(`EPG staging maintenance started (every ${Math.round(intervalMs / 1000)}s)`);
     return timer;
 }
 
@@ -280,11 +280,53 @@ function dropStagingTables(database, stage) {
     }
 }
 
+function preserveReferencedEpgIds(database, stage, sourceType, sourceId, referencedIds, now) {
+    if (referencedIds.length === 0) return;
+
+    // Index only the downloaded catalog, before aliases or retained API history enter staging.
+    const incoming = database.prepare(`SELECT c.id, c.name,
+        EXISTS (SELECT 1 FROM ${stage.programs} p
+            WHERE p.channel_id = c.id AND p.source_type = c.source_type AND p.source_id = c.source_id
+                AND p.stop > ? AND p.stop > p.start) AS has_programs
+        FROM ${stage.channels} c`).all(now);
+    const incomingIds = new Set(incoming.map(channel => channel.id));
+    const byCase = new Map();
+    const byName = new Map();
+    const addUnique = (index, key, channel) => index.set(key, index.has(key) ? null : channel);
+    for (const channel of incoming) {
+        addUnique(byCase, channel.id.toLowerCase(), channel);
+        if (channel.name) addUnique(byName, channel.name, channel);
+    }
+    const previous = new Map(database.prepare(`SELECT id, name FROM epg_channels
+        WHERE source_type = ? AND source_id = ? AND id IN (SELECT value FROM json_each(?))`)
+        .all(sourceType, sourceId, JSON.stringify(referencedIds)).map(channel => [channel.id, channel.name]));
+    const servedElsewhere = database.prepare(`SELECT 1 FROM epg_programs
+        WHERE channel_id = ? AND (source_type != ? OR source_id != ?)
+            AND stop > ? AND stop > start LIMIT 1`);
+    const copyChannel = database.prepare(`INSERT INTO ${stage.channels}
+        (id, name, logo, source_type, source_id, updated_at)
+        SELECT ?, name, logo, source_type, source_id, updated_at FROM ${stage.channels}
+        WHERE id = ? AND source_type = ? AND source_id = ?`);
+    const copyPrograms = database.prepare(`INSERT OR IGNORE INTO ${stage.programs}
+        (channel_id, source_type, source_id, start, stop, title, desc, lang)
+        SELECT ?, source_type, source_id, start, stop, title, desc, lang FROM ${stage.programs}
+        WHERE channel_id = ? AND source_type = ? AND source_id = ?`);
+    for (const id of referencedIds) {
+        if (incomingIds.has(id)) continue;
+        const folded = id.toLowerCase();
+        // A spelling collision must not be rescued by a coincidentally matching name.
+        const replacement = byCase.has(folded) ? byCase.get(folded) : byName.get(previous.get(id));
+        if (!replacement?.has_programs || servedElsewhere.get(id, sourceType, sourceId, now)) continue;
+        copyChannel.run(id, replacement.id, sourceType, sourceId);
+        copyPrograms.run(id, replacement.id, sourceType, sourceId);
+    }
+}
+
 /**
  * Replace the live rows of one source with the staged import, in one
  * transaction. Until this runs, the previous EPG data stays queryable.
  */
-function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retentionCutoff, now) {
+function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retentionCutoff, now, referencedIds, providerIds) {
     const count = sql => Number(database.prepare(sql).get()?.c) || 0;
     return immediateTransaction(database, () => {
         // Per-run staging tables keep two overlapping imports from dropping each
@@ -316,9 +358,10 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
             throw new Error('EPG feed delivered no channels or programmes; keeping the previous data');
         }
 
+        preserveReferencedEpgIds(database, stage, sourceType, sourceId, referencedIds, now);
+
         if (sourceType === 'provider') {
             // API history may use a current manual EPG ID absent from the provider's XMLTV feed.
-            const currentIds = getProviderEpgChannels(sourceId).map(channel => channel.epg_channel_id);
             database.prepare(`INSERT OR IGNORE INTO ${stage.channels}
                 (id, name, logo, source_type, source_id, updated_at)
                 SELECT c.id, c.name, c.logo, c.source_type, c.source_id, c.updated_at
@@ -328,7 +371,7 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
                     AND EXISTS (SELECT 1 FROM epg_programs p
                         WHERE p.channel_id = c.id AND p.source_type = c.source_type AND p.source_id = c.source_id
                             AND p.stop <= ? AND p.stop >= ? AND p.stop > p.start)`)
-                .run(sourceType, sourceId, JSON.stringify(currentIds), now, retentionCutoff);
+                .run(sourceType, sourceId, JSON.stringify(providerIds), now, retentionCutoff);
         }
 
         // Completed history survives rolling feeds; current/future rows still follow the latest snapshot.
@@ -342,8 +385,8 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
             SELECT id, name, logo, source_type, source_id, updated_at FROM ${stage.channels}
         `).run();
         database.prepare(`
-            INSERT OR REPLACE INTO epg_programs (channel_id, source_type, source_id, start, stop, title, desc, lang)
-            SELECT channel_id, source_type, source_id, start, stop, title, desc, lang FROM ${stage.programs}
+            INSERT OR REPLACE INTO epg_programs (channel_id, source_type, source_id, start, stop, title, desc, lang, guide_verified)
+            SELECT channel_id, source_type, source_id, start, stop, title, desc, lang, 1 FROM ${stage.programs}
         `).run();
         database.prepare(`
             INSERT INTO epg_import_state (source_type, source_id, promoted_at, promoted_seq)
@@ -386,7 +429,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
         } else if (sourceType === 'provider') {
             mainDb.prepare('UPDATE providers SET last_epg_attempt = ? WHERE id = ?').run(attemptedAt, sourceId);
         }
-        console.debug(`📡 Fetching EPG for ${sourceType} ${sourceId} from: ${redactUrl(url)}`);
+        console.debug(`Fetching EPG for ${sourceType} ${sourceId} from: ${redactUrl(url)}`);
         // fetchSafe performs isSafeUrl check
         const response = await fetchSafe(url, { allowSelfSigned: true });
         if (!response.ok) { discardBody(response); throw new Error(`HTTP ${response.status}`); }
@@ -428,7 +471,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
                 disarmPeek();
             }
             if (chunk && chunk.length >= 2 && chunk[0] === 0x1f && chunk[1] === 0x8b) {
-                console.debug(`📦 Detected GZIP stream for ${sourceType} ${sourceId}, decompressing...`);
+                console.debug(`Detected GZIP stream for ${sourceType} ${sourceId}, decompressing...`);
 
                 const MAX_EPG_UNCOMPRESSED_SIZE = 500 * 1024 * 1024; // 500MB
                 let decompressedSize = 0;
@@ -671,7 +714,7 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
                     // A truncated feed is not a complete one. Promoting what was
                     // parsed would replace a complete snapshot with a partial
                     // one, which is exactly what staging exists to prevent.
-                    console.warn(`⚠️ Truncated GZIP stream for ${sourceType} ${sourceId}; keeping the previous data`);
+                    console.warn(`Truncated GZIP stream for ${sourceType} ${sourceId}; keeping the previous data`);
                     reject(new Error('EPG download ended unexpectedly; the feed was incomplete'));
                 } else {
                     reject(err);
@@ -685,9 +728,18 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
             WHERE channel_id NOT IN (SELECT id FROM ${stage.channels})
         `).run();
 
-        const imported = promoteStagedEpg(importDb, stage, sourceType, sourceId, runSeq, retentionCutoff, now);
+        // Read the main DB before taking the EPG write lock; promotion never changes selected IDs.
+        const referencedIds = mainDb.prepare(`
+            SELECT epg_channel_id FROM epg_channel_mappings WHERE epg_channel_id != ''
+            UNION
+            SELECT epg_channel_id FROM provider_channels WHERE stream_type = 'live' AND epg_channel_id != ''
+        `).all().map(row => row.epg_channel_id).filter(id => typeof id === 'string' && id !== '');
+        const providerIds = sourceType === 'provider'
+            ? getProviderEpgChannels(sourceId).map(channel => channel.epg_channel_id) : [];
+        const imported = promoteStagedEpg(importDb, stage, sourceType, sourceId, runSeq, retentionCutoff, now,
+            referencedIds, providerIds);
         if (imported.superseded) {
-            console.info(`⏭️ EPG import for ${sourceType} ${sourceId} superseded by a newer run; older snapshot discarded`);
+            console.info(`EPG import for ${sourceType} ${sourceId} superseded by a newer run; older snapshot discarded`);
             if (sourceType === 'custom') {
                 mainDb.prepare('UPDATE epg_sources SET is_updating = 0 WHERE id = ?').run(sourceId);
             }
@@ -701,11 +753,11 @@ export async function importEpgFromUrl(url, sourceType, sourceId) {
         // Invalidate EPG logos cache after successful update
         invalidateEpgLogosCache();
 
-        console.info(`✅ EPG updated for ${sourceType} ${sourceId}: ${imported.channels} channels, ${imported.programs} programmes`);
+        console.info(`EPG updated for ${sourceType} ${sourceId}: ${imported.channels} channels, ${imported.programs} programmes`);
         return { success: true, channels: imported.channels, programs: imported.programs };
 
     } catch (e) {
-        console.error(`❌ EPG update failed: ${redactUrl(url)}`, sanitizeErrorMessage(e));
+        console.error(`EPG update failed: ${redactUrl(url)}`, sanitizeErrorMessage(e));
         if (sourceType === 'custom') {
             mainDb.prepare('UPDATE epg_sources SET is_updating = 0 WHERE id = ?').run(sourceId);
         }

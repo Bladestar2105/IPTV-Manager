@@ -3,15 +3,18 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../../public/player.js', import.meta.url), 'utf8');
+function load(context, names) {
+  vm.runInContext(names.map(name => source.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))[0]).join('\n'), context);
+}
 function player() {
   const strategies = [];
   const context = vm.createContext({
     URL, window: { location: { href: 'http://manager.test/player.html' } }, token: null, castSession: null,
-    activeStream: null, retryCount: 0, isRetrying: false, video: { dataset: {} },
+    autoRetryBlocked: false, manualTranscodeEnabled: false, activeStream: null, retryCount: 0, isRetrying: false, video: { dataset: {} },
     nowPlayingChannel: {}, nowPlayingProgram: {}, transcodeSwitch: {},
     document: { getElementById: () => ({ classList: { add() {}, remove() {} } }) },
     updateNowPlayingInfo() {}, hideMpdInfo() {}, setTimeout() {}, destroyAllPlayers() {}, setPlayerStatus() {}, t: key => key,
-    shouldTranscodeStream: () => false, isIOS: false, hasNativeHLS: true, mpegts: { isSupported: () => true }, Hls: { isSupported: () => true },
+    watchAudioPlayback() {}, shouldTranscodeStream: () => false, isIOS: false, hasNativeHLS: true, mpegts: { isSupported: () => true }, Hls: { isSupported: () => true },
     initDashPlayer: url => strategies.push(['dash', url]), initMpegtsPlayer: url => strategies.push(['mpegts', url]),
     initHlsPlayer: url => strategies.push(['hls', url]), initNativePlayer: url => strategies.push(['native', url]),
     initTranscodedPlayer: url => strategies.push(['transcode', url]), loadServerTrackControls: vi.fn(), console: { log() {}, error() {} },
@@ -20,10 +23,88 @@ function player() {
       GenericMediaMetadata: class {}, LoadRequest: class { constructor(mediaInfo) { this.mediaInfo = mediaInfo; } }
     } } }
   });
-  const names = ['getMediaPath', 'getMediaExtension', 'isMpdStream', 'applyServerTrackParams', 'playStream', 'loadRemoteMedia', 'withQueryParam', 'buildTranscodeUrl', 'buildMpegtsTranscodeUrl'];
-  vm.runInContext(names.map(name => source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0] || '').join('\n'), context);
+  const names = ['getMediaPath', 'getMediaExtension', 'isMpdStream', 'getPlaybackUrl', 'playStream', 'loadRemoteMedia', 'withQueryParam', 'buildTranscodeUrl', 'buildMpegtsTranscodeUrl'];
+  load(context, names);
   return { context, strategies };
 }
+
+function playback() {
+  const { context, strategies } = player();
+  const timers = [];
+  Object.assign(context, {
+    playbackGeneration: 0, flvPlayer: null, hls: null, dashPlayer: null,
+    video: { dataset: {}, removeAttribute() {}, load() {}, audioTracks: {}, textTracks: {} },
+    resetTrackControls() {}, rememberAutoTranscode() {}, showToast() {},
+    setTimeout: fn => timers.push(fn), activeStream: { type: 'movie', url: '/movie/1.mp4' }
+  });
+  load(context, ['destroyAllPlayers', 'enableTranscodeAndRetry', 'bindNativeTrackEvents']);
+  return { context, strategies, retry: () => timers[0]() };
+}
+
+test('switching playback cancels an earlier codec retry even when replaying the same item', () => {
+  const { context, strategies, retry } = playback();
+  context.enableTranscodeAndRetry('movie');
+  context.destroyAllPlayers();
+  retry();
+  expect(strategies).toEqual([]);
+});
+
+test('switching away from native playback releases its track listeners', () => {
+  const { context } = playback();
+  const handler = vi.fn();
+  context.bindNativeTrackEvents(handler);
+  expect(context.video.textTracks.onaddtrack).toBe(handler);
+  context.destroyAllPlayers();
+  for (const list of [context.video.audioTracks, context.video.textTracks]) {
+    expect(list.onaddtrack).toBeNull();
+    expect(list.onremovetrack).toBeNull();
+    expect(list.onchange).toBeNull();
+  }
+});
+
+test('an explicit audio track already uses stereo conversion and never triggers a duplicate retry', () => {
+  const { context: c } = playback();
+  c.activeStream.selected_audio_track = 3;
+  c.handlePlaybackFailure = vi.fn();
+  expect(c.getPlaybackUrl(c.activeStream)).toBe('/movie/1.mp4?audio_track=3&audio_stereo=true');
+  c.enableTranscodeAndRetry('movie');
+  expect(c.handlePlaybackFailure).toHaveBeenCalledOnce();
+});
+
+test('a codec retry retains authentication and restores server track controls', () => {
+  const { context, strategies, retry } = playback();
+  context.token = 'session';
+  context.enableTranscodeAndRetry('movie');
+  retry();
+  const url = '/movie/1.mp4?token=session';
+  expect(strategies).toEqual([['transcode', url]]);
+  expect(context.loadServerTrackControls).toHaveBeenCalledWith(context.activeStream, url);
+});
+
+test('a late track response cannot change controls after playback was replaced', async () => {
+  const { context } = playback();
+  load(context, ['loadServerTrackControls', 'selectedServerTrackIndex']);
+  const body = Promise.withResolvers();
+  Object.assign(context, {
+    fetch: async () => ({ ok: true, json: () => body.promise }),
+    audioTrackSelect: {}, subtitleTrackSelect: {}, serverTrackControlsActive: false, setTrackOptions: vi.fn()
+  });
+  const pending = context.loadServerTrackControls(context.activeStream, context.activeStream.url);
+  await new Promise(setImmediate);
+  context.destroyAllPlayers();
+  body.resolve({ audio: [{ index: 1 }, { index: 2 }] });
+  await pending;
+  expect(context.setTrackOptions).not.toHaveBeenCalled();
+  expect(context.serverTrackControlsActive).toBe(false);
+});
+
+test('DASH distinguishes multiple audio tracks in the same language', () => {
+  const { context } = player();
+  load(context, ['findDashTrackIndex']);
+  const tracks = [{ id: 'main', lang: 'de' }, { id: 'description', lang: 'de' }];
+  expect(context.findDashTrackIndex(tracks, { ...tracks[1] })).toBe(1);
+  expect(context.findDashTrackIndex(tracks, { lang: 'de' })).toBe(0);
+});
 
 const formats = [
   ['/movie/viewer/Secure.ts.password/42.mp4', 'native', 'video/mp4'],
@@ -55,15 +136,147 @@ test.each(formats)('Cast chooses the media pathname MIME type for %s', (url, _st
 });
 
 test.each([
-  ['/movie/viewer/Secure.ts.password/42.mp4?hint=.ts', '/movie/viewer/Secure.ts.password/42.mp4?hint=.ts&transcode=true'],
-  ['/live/viewer/Secure.ts.password/42.m3u8?hint=.ts', '/live/viewer/Secure.ts.password/42.mp4?hint=.ts&transcode=true']
+  ['/movie/viewer/Secure.ts.password/42.mp4?hint=.ts', '/movie/viewer/Secure.ts.password/42.mp4?hint=.ts&transcode=true&audio_stereo=true'],
+  ['/live/viewer/Secure.ts.password/42.m3u8?hint=.ts', '/live/viewer/Secure.ts.password/42.mp4?hint=.ts&transcode=true&audio_stereo=true']
 ])('transcoding rewrites only the actual media extension for %s', (url, expected) => {
   expect(player().context.buildTranscodeUrl(url)).toBe(expected);
 });
 
 test.each([
-  ['/movie/viewer/password/42.mp4?hint=/live/fake.m3u8', '/movie/viewer/password/42.mp4?hint=/live/fake.m3u8&transcode=true'],
-  ['/live/viewer/Secure.mp4.password/42.m3u8?hint=.mpd', '/live/viewer/Secure.mp4.password/42.ts?hint=.mpd&transcode=true']
+  ['/movie/viewer/password/42.mp4?hint=/live/fake.m3u8', '/movie/viewer/password/42.mp4?hint=/live/fake.m3u8&transcode=true&audio_stereo=true'],
+  ['/live/viewer/Secure.mp4.password/42.m3u8?hint=.mpd', '/live/viewer/Secure.mp4.password/42.ts?hint=.mpd&transcode=true&audio_stereo=true']
 ])('MPEG-TS transcoding uses the actual live media path for %s', (url, expected) => {
   expect(player().context.buildMpegtsTranscodeUrl(url)).toBe(expected);
+});
+
+function audioPlayback() {
+  const { context: c } = playback();
+  Object.assign(c, {
+    activeStream: { type: 'live', url: '/live/user/password/42.ts?token=private' },
+    enableTranscodeAndRetry: vi.fn(), rememberAutoTranscode: vi.fn(), forgetAutoTranscode: vi.fn(),
+    playStream: vi.fn(), console: { error() {} },
+    video: { webkitAudioDecodedByteCount: 0, videoWidth: 320, played: {length: 1, start: () => 600, end: () => 606} }
+  });
+  load(c, ['watchAudioPlayback', 'handlePlaybackFailure']);
+  return c;
+}
+
+test('live video advancing without decoded audio triggers one recovery even with no codec event', () => {
+  const c = audioPlayback();
+  c.watchAudioPlayback('live');
+  const tick = c.video.ontimeupdate;
+  c.video.played.end = () => 602;
+  tick();
+  expect(c.enableTranscodeAndRetry).not.toHaveBeenCalled();
+  c.video.played.end = () => 606;
+  tick();
+  expect(c.enableTranscodeAndRetry).toHaveBeenCalledOnce();
+  expect(c.video.ontimeupdate).toBeNull();
+});
+
+test.each([{webkitAudioDecodedByteCount: 500}, {webkitAudioDecodedByteCount: undefined}, {muted: true}, {videoWidth: 0}])('does not guess at missing audio with %o', state => {
+  const c = audioPlayback();
+  Object.assign(c.video, state);
+  c.watchAudioPlayback('live');
+  c.video.ontimeupdate?.();
+  expect(c.enableTranscodeAndRetry).not.toHaveBeenCalled();
+});
+
+test('only a working automatic conversion is remembered and a failed one returns to the original once', () => {
+  const c = audioPlayback();
+  c.transcodeSwitch.checked = true;
+  c.watchAudioPlayback('live');
+  expect(c.rememberAutoTranscode).not.toHaveBeenCalled();
+  c.video.webkitAudioDecodedByteCount = 100;
+  c.video.ontimeupdate();
+  expect(c.rememberAutoTranscode).toHaveBeenCalledWith(c.activeStream);
+  c.handlePlaybackFailure('live');
+  expect(c.forgetAutoTranscode).toHaveBeenCalledWith(c.activeStream);
+  expect(c.playStream).toHaveBeenCalledWith(c.activeStream, true);
+});
+
+test('automatic preferences discard credentials, stale entries and unbounded history', () => {
+  const {context: c} = player();
+  const raw = { 'live:/live/user/password/42.ts': Date.now(), 'live:1': 1 };
+  for (let id = 100; id < 220; id++) raw['live:' + id] = Date.now() - id;
+  c.localStorage = {getItem: () => JSON.stringify(raw)};
+  c.AUTO_TRANSCODE_KEY = 'test';
+  load(c, ['getStreamTranscodeKey', 'loadAutoTranscodeStreams', 'recentAudioFixes']);
+  expect(c.getStreamTranscodeKey({url: '/live/user/password/42.ts?token=secret'})).toBe('live:42');
+  expect(c.getStreamTranscodeKey({url: '/timeshift/user/password/60/date/42.m3u8'})).toBe('timeshift:42');
+  const cache = c.loadAutoTranscodeStreams();
+  expect(Object.keys(cache)).toHaveLength(100);
+  expect(JSON.stringify(cache)).not.toContain('password');
+  expect(cache['live:1']).toBeUndefined();
+});
+
+test('timeshift recovery requests a real media container and keeps the original query', () => {
+  const {context: c} = player();
+  const url = '/timeshift/token/auth/30/date/42.m3u8?token=session';
+  expect(c.buildTranscodeUrl(url)).toBe('/timeshift/token/auth/30/date/42.mp4?token=session&transcode=true&audio_stereo=true');
+  expect(c.buildMpegtsTranscodeUrl(url)).toBe('/timeshift/token/auth/30/date/42.ts?token=session&transcode=true&audio_stereo=true');
+});
+
+test('on-demand detection only restarts near the beginning after a track probe', () => {
+  const c = audioPlayback();
+  c.watchAudioPlayback('movie');
+  expect(c.video.ontimeupdate).toBeUndefined();
+  c.video.currentTime = 300;
+  c.watchAudioPlayback('movie', true);
+  c.video.ontimeupdate();
+  expect(c.enableTranscodeAndRetry).not.toHaveBeenCalled();
+  c.video.currentTime = 6;
+  c.watchAudioPlayback('movie', true);
+  c.video.ontimeupdate();
+  expect(c.enableTranscodeAndRetry).toHaveBeenCalledWith('movie');
+});
+
+test('manual off suppresses further automatic retries in the same playback', () => {
+  const {context: c, strategies} = player();
+  c.shouldTranscodeStream = () => true;
+  c.playStream({url: '/live/token/auth/42.ts'}, true);
+  expect(c.transcodeSwitch.checked).toBe(false);
+  expect(strategies[0][0]).toBe('mpegts');
+  c.handlePlaybackFailure = vi.fn();
+  load(c, ['enableTranscodeAndRetry']);
+  c.enableTranscodeAndRetry('live');
+  expect(c.handlePlaybackFailure).toHaveBeenCalledOnce();
+});
+
+test('a server audio selection uses native MP4 output even for TS movie paths', () => {
+  const {context: c, strategies} = player();
+  c.playStream({type: 'movie', url: '/movie/token/auth/42.ts', selected_audio_track: 2});
+  expect(strategies).toEqual([['native', '/movie/token/auth/42.ts?audio_track=2&audio_stereo=true']]);
+  expect(c.transcodeSwitch.checked).toBe(true);
+});
+
+test('changing audio restores selected subtitles separately and honors turning them off', async () => {
+  const {context: c} = playback();
+  load(c, ['loadServerTrackControls', 'selectedServerTrackIndex']);
+  const track = {index: 4};
+  Object.assign(c, {
+    fetch: async () => ({ok: true, json: async () => ({subtitles: [track]})}),
+    audioTrackSelect: {}, subtitleTrackSelect: {}, serverTrackControlsActive: false,
+    setTrackOptions() {}, clearServerSubtitleTrack() {}, loadServerSubtitleTrack: vi.fn()
+  });
+  const reload = () => c.loadServerTrackControls(c.activeStream, c.getPlaybackUrl(c.activeStream));
+  await reload();
+  c.subtitleTrackSelect.value = '0';
+  c.subtitleTrackSelect.onchange();
+  c.activeStream.selected_audio_track = 1;
+  await reload();
+  expect(c.loadServerSubtitleTrack).toHaveBeenLastCalledWith('/movie/1.mp4?audio_track=1&audio_stereo=true', track);
+  c.subtitleTrackSelect.value = '-1';
+  c.subtitleTrackSelect.onchange();
+  await reload();
+  expect(c.loadServerSubtitleTrack).toHaveBeenCalledTimes(2);
+});
+
+test('keeps the original AC-3 stream when the browser supports its Media Source codec', () => {
+  const {context: c} = player();
+  load(c, ['isUnsupportedAudioCodec']);
+  expect(c.isUnsupportedAudioCodec('ac-3')).toBe(true);
+  c.MediaSource = {isTypeSupported: mime => mime === 'audio/mp4; codecs="ac-3"'};
+  expect(c.isUnsupportedAudioCodec('ac-3')).toBe(false);
+  expect(c.isUnsupportedAudioCodec('ec-3')).toBe(true);
 });

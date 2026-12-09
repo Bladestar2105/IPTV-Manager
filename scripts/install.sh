@@ -20,7 +20,7 @@ echo ">> Updating system packages..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get upgrade -y
-apt-get install -y curl git build-essential ufw systemd
+apt-get install -y curl git build-essential ufw systemd ffmpeg
 
 # Install Node.js (v24 as required by IPTV-Manager)
 echo ">> Installing Node.js 24.x..."
@@ -39,7 +39,7 @@ INSTALL_DIR="/opt/iptv-manager"
 if [ -d "$INSTALL_DIR" ]; then
     echo ">> Error: Directory $INSTALL_DIR already exists."
     echo ">> This script is for a fresh installation only."
-    echo ">> To update an existing installation, please use: sudo ./scripts/update.sh from the $INSTALL_DIR directory."
+    echo ">> For existing installations, follow the bare-metal update procedure in README.md."
     exit 1
 fi
 
@@ -49,7 +49,7 @@ cd "$INSTALL_DIR"
 
 # Install application dependencies
 echo ">> Installing application dependencies..."
-npm ci --omit=dev
+FFMPEG_BIN=/usr/bin/ffmpeg npm ci --omit=dev
 if ! bash scripts/install-ai-runtime.sh; then
     echo ">> WARNING: ChatGPT setup could not be completed; continuing the IPTV-Manager installation. Review the errors above."
 fi
@@ -126,7 +126,7 @@ echo "========================================="
 echo ">> IPTV-Manager is now running as a background service."
 echo ">> You can access the application at: http://$(hostname -I | awk '{print $1}'):3000"
 echo ">> To check the logs, run: sudo journalctl -u iptv-manager -f"
-echo ">> To update in the future, run: sudo ./scripts/update.sh from the $INSTALL_DIR directory."
+echo ">> For future updates, follow the bare-metal update procedure in README.md."
 echo ""
 echo ">> Initial WebUI admin credentials:"
 echo "   Username: admin"

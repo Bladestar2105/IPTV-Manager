@@ -149,27 +149,11 @@ export function deleteAllProviderChannels(database, providerId) {
   return database.prepare('DELETE FROM provider_channels WHERE provider_id = ?').run(providerId).changes;
 }
 
-export function selectStaleProviderChannels(
-  existingChannels,
-  seenRemoteIdsByType,
-  completeStreamTypes,
-  currentTypeByRemoteId = new Map()
-) {
-  const stale = [];
-  for (const streamType of completeStreamTypes) {
-    const seenIds = seenRemoteIdsByType.get(streamType) || new Set();
-    for (const row of existingChannels) {
-      const rowType = row.stream_type || 'live';
-      const remoteId = Number(row.remote_stream_id);
-      if (rowType !== streamType || seenIds.has(remoteId)) continue;
-      // A provider may reuse a stream id while changing its stream type. The
-      // row is updated in-place; do not delete the newly retargeted channel.
-      const currentType = currentTypeByRemoteId.get(remoteId);
-      if (currentType && currentType !== streamType) continue;
-      stale.push(row);
-    }
-  }
-  return stale;
+export function selectStaleProviderChannels(existingChannels, seenRemoteIdsByType, cleanupTypes) {
+  return existingChannels.filter(row => {
+    const type = row.stream_type || 'live';
+    return cleanupTypes.has(type) && !seenRemoteIdsByType.get(type)?.has(Number(row.remote_stream_id));
+  });
 }
 
 function updateProviderSyncState(database, providerId, streamType, snapshotCount, localCount, timestamp) {
@@ -238,7 +222,7 @@ export async function checkProviderExpiry(providerId) {
       }
 
       db.prepare('UPDATE providers SET expiry_date = ? WHERE id = ?').run(expiry, providerId);
-      console.info(`✅ Updated expiry date for provider ${provider.name}: ${expiry}`);
+      console.info(`Updated expiry date for provider ${provider.name}: ${expiry}`);
       return expiry;
     }
   } catch (e) {
@@ -407,7 +391,7 @@ function assertSyncTargetStillValid(providerId, userId, provider, options, initi
 export function reportCatalogWriteDuration(providerId, applyMs) {
   const busyTimeoutMs = resolveBusyTimeoutMs();
   if (applyMs >= busyTimeoutMs) {
-    console.warn(`⚠️ Applying provider ${providerId}'s catalog held the write lock for ${applyMs}ms, `
+    console.warn(`Applying provider ${providerId}'s catalog held the write lock for ${applyMs}ms, `
       + `longer than SQLITE_BUSY_TIMEOUT_MS (${busyTimeoutMs}ms): any other worker writing in that window `
       + 'reports "database is locked". Raise the timeout, or sync fewer providers at once.');
   } else if (applyMs >= busyTimeoutMs / 2) {
@@ -483,7 +467,7 @@ export async function performSync(providerId, userId, options = {}) {
   const lock = acquireProviderLock(providerId, 'sync');
   if (!lock) {
     errorMessage = describeLockConflict(providerId);
-    console.warn(`⏳ ${errorMessage}; skipping this run`);
+    console.warn(`${errorMessage}; skipping this run`);
     // A manual run reports the conflict to its caller and is not retried by
     // anybody, so only a scheduled one needs its next attempt moved.
     if (options?.mode !== 'manual') deferSyncAfterLockConflict(providerId, userId);
@@ -526,7 +510,7 @@ export async function performSync(providerId, userId, options = {}) {
     // Decrypt password for usage
     const fetchProvider = { ...provider, password: decrypt(provider.password) };
 
-    console.info(`🔄 Starting sync for provider ${provider.name} (user ${userId})`);
+    console.info(`Starting sync for provider ${provider.name} (user ${userId})`);
 
     // Fetch and normalize the provider catalog before applying local mappings.
     const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures } =
@@ -534,8 +518,13 @@ export async function performSync(providerId, userId, options = {}) {
     catalogFailures = failures || [];
 
     const applyStartedAt = Date.now();
-    immediateTransaction(db, () => {
-      config = assertSyncTargetStillValid(providerId, userId, provider, options, config);
+    const applied = immediateTransaction(db, () => {
+      const currentConfig = assertSyncTargetStillValid(providerId, userId, provider, options, config);
+      // A schedule can be disabled, deleted or replaced during the download.
+      if (!isManual && (currentConfig?.id !== config.id || Number(currentConfig?.enabled) !== 1)) return null;
+      config = currentConfig;
+      // Publish counts only after SQLite commits the entire catalog.
+      const pending = { channelsAdded: 0, channelsUpdated: 0, categoriesAdded: 0 };
       const crossOwner = Number(provider.user_id) !== Number(userId);
       const hasPersistedGrant = Number(config?.granted_by_admin) === 1;
       const assignmentGrant = crossOwner ? 1 : 0;
@@ -586,7 +575,7 @@ export async function performSync(providerId, userId, options = {}) {
 
       // Prepare channel statements
       const insertChannel = db.prepare(`
-        INSERT OR IGNORE INTO provider_channels
+        INSERT INTO provider_channels
         (provider_id, remote_stream_id, name, original_category_id, logo, stream_type, epg_channel_id, original_sort_order, tv_archive, tv_archive_duration, metadata, mime_type, rating, rating_5based, added, plot, "cast", director, genre, releaseDate, youtube_trailer, episode_run_time)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
@@ -605,6 +594,47 @@ export async function performSync(providerId, userId, options = {}) {
       for (const row of existingChannels) {
         existingMap.set(Number(row.remote_stream_id), row);
       }
+
+      const seenRemoteIdsByType = new Map();
+      const selectedChannelIndexByRemoteId = new Map();
+      for (let i = 0; i < allChannels.length; i++) {
+        const channel = allChannels[i];
+        const remoteId = Number(channel.stream_id || channel.series_id || channel.id || 0);
+        if (remoteId > 0) {
+          const streamType = channel.stream_type || 'live';
+          const existingRow = existingMap.get(remoteId);
+          const existingType = existingRow?.stream_type || 'live';
+          const selectedIndex = selectedChannelIndexByRemoteId.get(remoteId);
+          const selectedType = selectedIndex === undefined ? null : (allChannels[selectedIndex].stream_type || 'live');
+          // Overlapping live/VOD IDs must not retarget an existing playback identity.
+          if (!existingRow || selectedType !== existingType || streamType === existingType) {
+            selectedChannelIndexByRemoteId.set(remoteId, i);
+          }
+          if (!seenRemoteIdsByType.has(streamType)) seenRemoteIdsByType.set(streamType, new Set());
+          seenRemoteIdsByType.get(streamType).add(remoteId);
+        }
+      }
+
+      aiSnapshot = captureSyncSnapshot(providerId);
+
+      const cleanupTypes = new Set();
+      for (const streamType of completeStreamTypes) {
+        const snapshot = snapshotStates.get(streamType);
+        if (!snapshot) continue;
+        const localCount = existingChannels.reduce(
+          (count, row) => count + ((row.stream_type || 'live') === streamType ? 1 : 0),
+          0
+        );
+        if (updateProviderSyncState(db, providerId, streamType, snapshot.count, localCount, startTime)) {
+          cleanupTypes.add(streamType);
+        }
+      }
+
+      // A remote ID can be reused by an unrelated stream type. Retire confirmed
+      // losses first so replacements get fresh IDs and cannot inherit grants.
+      const staleRows = selectStaleProviderChannels(existingChannels, seenRemoteIdsByType, cleanupTypes);
+      deleteProviderChannelsByIds(db, providerId, staleRows.map(row => row.id));
+      for (const row of staleRows) existingMap.delete(Number(row.remote_stream_id));
 
       // Optimization: Pre-fetch user channel assignments and sort orders to avoid N+1 queries
       const existingAssignmentsByChannel = new Map();
@@ -691,29 +721,7 @@ export async function performSync(providerId, userId, options = {}) {
           return (mapping.category_type || 'live') === expectedType;
         }).map(({ mapping }) => mapping);
       };
-      const seenRemoteIdsByType = new Map();
-      const currentTypeByRemoteId = new Map();
-      const selectedChannelIndexByRemoteId = new Map();
-      for (let i = 0; i < allChannels.length; i++) {
-        const channel = allChannels[i];
-        const remoteId = Number(channel.stream_id || channel.series_id || channel.id || 0);
-        if (remoteId > 0) {
-          const streamType = channel.stream_type || 'live';
-          const existingRow = existingMap.get(remoteId);
-          const existingType = existingRow?.stream_type || 'live';
-          const selectedIndex = selectedChannelIndexByRemoteId.get(remoteId);
-          const selectedType = selectedIndex === undefined ? null : (allChannels[selectedIndex].stream_type || 'live');
-          // Overlapping live/VOD IDs must not retarget an existing playback identity.
-          if (!existingRow || selectedType !== existingType || streamType === existingType) {
-            selectedChannelIndexByRemoteId.set(remoteId, i);
-            currentTypeByRemoteId.set(remoteId, streamType);
-          }
-          if (!seenRemoteIdsByType.has(streamType)) seenRemoteIdsByType.set(streamType, new Set());
-          seenRemoteIdsByType.get(streamType).add(remoteId);
-        }
-      }
 
-      aiSnapshot = captureSyncSnapshot(providerId);
       // Pre-calculate max sort order for optimization
       const maxSortRow = db.prepare('SELECT COALESCE(MAX(sort_order), -1) as max_sort FROM user_categories WHERE user_id = ?').get(userId);
       let currentSortOrder = maxSortRow?.max_sort ?? -1;
@@ -757,8 +765,8 @@ export async function performSync(providerId, userId, options = {}) {
             category_type: catType
           });
 
-          categoriesAdded++;
-          console.debug(`  ✅ Created category: ${catName} (${catType}) (id=${newCategoryId})`);
+          pending.categoriesAdded++;
+          console.debug(`  Created category: ${catName} (${catType}) (id=${newCategoryId})`);
         } else if (!mapping && isFirstSync) {
           // First sync: Create mapping without user category
           const mappingInfo = insertFirstSyncMapping.run(providerId, userId, catId, catName, catType);
@@ -775,7 +783,7 @@ export async function performSync(providerId, userId, options = {}) {
             category_type: catType
           });
 
-          console.debug(`  📋 Registered category: ${catName} (${catType})`);
+          console.debug(`  Registered category: ${catName} (${catType})`);
         }
       }
 
@@ -792,8 +800,8 @@ export async function performSync(providerId, userId, options = {}) {
           const tvArchive = Number(ch.tv_archive) === 1 ? 1 : 0;
           const tvArchiveDuration = Number(ch.tv_archive_duration) || 0;
           const streamType = ch.stream_type || 'live';
-          if (existingRow && (existingRow.stream_type || 'live') !== streamType &&
-              !completeStreamTypes.has(existingRow.stream_type || 'live')) continue;
+          // A surviving row of another type is still protected by its snapshot.
+          if (existingRow && (existingRow.stream_type || 'live') !== streamType) continue;
           const catId = Number(ch.category_id || 0);
           const catType = ch.category_type || 'live';
           const mappingTargets = getMappedTargets(catId, catType);
@@ -853,7 +861,6 @@ export async function performSync(providerId, userId, options = {}) {
             const newSort = i;
             const newTvArchive = tvArchive;
             const newTvArchiveDur = tvArchiveDuration;
-            const newStreamType = streamType;
             const newMetaStr = metaStr;
             const newMime = mimeType;
             const newRating = rating;
@@ -874,7 +881,6 @@ export async function performSync(providerId, userId, options = {}) {
               (existingRow.epg_channel_id || '') !== newEpgId ||
               existingRow.tv_archive !== newTvArchive ||
               existingRow.tv_archive_duration !== newTvArchiveDur ||
-              (existingRow.stream_type || 'live') !== newStreamType ||
               (existingRow.metadata || '{}') !== newMetaStr ||
               (existingRow.mime_type || '') !== newMime ||
               (existingRow.rating || '') !== newRating ||
@@ -888,11 +894,11 @@ export async function performSync(providerId, userId, options = {}) {
               (existingRow.youtube_trailer || '') !== newTrailer ||
               (existingRow.episode_run_time || '') !== newRuntime;
 
-            const categoryChanged = existingRow.original_category_id !== newCatId || (existingRow.stream_type || 'live') !== newStreamType;
+            const categoryChanged = existingRow.original_category_id !== newCatId;
 
             const sortChanged = existingRow.original_sort_order !== newSort;
             if (hasMetadataChanges) {
-              // If the provider moved this channel to a different category or stream type,
+              // If the provider moved this channel to a different category,
               // remove it from the old user category (if auto_add_channels is enabled).
               // The subsequent logic will add it to the new user category if applicable.
               if (categoryChanged && config && config.auto_add_channels) {
@@ -913,7 +919,7 @@ export async function performSync(providerId, userId, options = {}) {
                       !isTrustedMappingAssignment(assignment, assignment.mapping_id)) continue;
                   deleteMappedAssignment.run(assignment.id, assignment.mapping_id);
                   channelAssignments.delete(categoryId);
-                  console.debug(`  🗑️ Removed mapped assignment for moved channel "${newName}"`);
+                  console.debug(`  Removed mapped assignment for moved channel "${newName}"`);
                 }
               }
 
@@ -926,7 +932,7 @@ export async function performSync(providerId, userId, options = {}) {
                 newSort,
                 newTvArchive,
                 newTvArchiveDur,
-                newStreamType,
+                streamType,
                 newMetaStr,
                 newMime,
                 newRating,
@@ -942,10 +948,10 @@ export async function performSync(providerId, userId, options = {}) {
                 providerId,
                 sid
               );
-              channelsUpdated++;
+              pending.channelsUpdated++;
             } else if (sortChanged) {
               updateChannelOrder.run(newSort, existingId);
-              channelsUpdated++;
+              pending.channelsUpdated++;
             }
             provChannelId = existingId;
           } else {
@@ -974,7 +980,7 @@ export async function performSync(providerId, userId, options = {}) {
               youtube_trailer,
               episode_run_time
             );
-            channelsAdded++;
+            pending.channelsAdded++;
             provChannelId = info.lastInsertRowid;
           }
 
@@ -1020,30 +1026,10 @@ export async function performSync(providerId, userId, options = {}) {
           }
         }
       }
-
-      const cleanupTypes = new Set();
-      for (const streamType of completeStreamTypes) {
-        const snapshot = snapshotStates.get(streamType);
-        if (!snapshot) continue;
-        const localCount = existingChannels.reduce(
-          (count, row) => count + ((row.stream_type || 'live') === streamType ? 1 : 0),
-          0
-        );
-        if (updateProviderSyncState(db, providerId, streamType, snapshot.count, localCount, startTime)) {
-          cleanupTypes.add(streamType);
-        }
-      }
-
-      // Calculate stale rows from the already loaded catalog and in-memory
-      // Sets. This avoids SQLite's bound-variable limit for large providers.
-      const staleRows = selectStaleProviderChannels(
-        existingChannels,
-        seenRemoteIdsByType,
-        cleanupTypes,
-        currentTypeByRemoteId
-      );
-      deleteProviderChannelsByIds(db, providerId, staleRows.map(stale => stale.id));
+      return pending;
     })();
+    if (!applied) return { channelsAdded, channelsUpdated, categoriesAdded, errorMessage, status: 'skipped' };
+    ({ channelsAdded, channelsUpdated, categoriesAdded } = applied);
 
     reportCatalogWriteDuration(providerId, Date.now() - applyStartedAt);
 
@@ -1071,11 +1057,11 @@ export async function performSync(providerId, userId, options = {}) {
 
     const summary = `${channelsAdded} added, ${channelsUpdated} updated, ${categoriesAdded} categories`;
     if (status === 'success') {
-      console.info(`✅ Sync completed: ${summary}`);
+      console.info(`Sync completed: ${summary}`);
     } else if (status === 'partial') {
-      console.warn(`⚠️ Sync partially completed: ${summary} — ${errorMessage}`);
+      console.warn(`Sync partially completed: ${summary} — ${errorMessage}`);
     } else {
-      console.error(`❌ Sync delivered no catalog for provider ${providerId}: ${errorMessage}`);
+      console.error(`Sync delivered no catalog for provider ${providerId}: ${errorMessage}`);
     }
 
     scheduleSyncFollowups(recordSyncSnapshot(providerId,aiSnapshot));
@@ -1090,7 +1076,7 @@ export async function performSync(providerId, userId, options = {}) {
   } catch (e) {
     status = 'error';
     errorMessage = sanitizeErrorMessage(e);
-    console.error(`❌ Sync failed for provider ${providerId} [${e.code || e.name || 'Error'}]:`, e);
+    console.error(`Sync failed for provider ${providerId} [${e.code || e.name || 'Error'}]:`, e);
 
     finishSyncRun({
       providerId, userId, startTime, config, status, errorMessage,

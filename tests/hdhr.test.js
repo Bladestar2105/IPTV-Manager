@@ -91,7 +91,7 @@ describe('HDHomeRun Controller', () => {
 
             const mockChannels = [
                 { user_channel_id: '1', name: 'Channel 1', stream_type: 'live' },
-                { user_channel_id: '3', name: 'Channel 3', stream_type: 'live' }
+                { user_channel_id: '3', name: 'Channel 3 https://panel.test/private', stream_type: 'live' }
             ];
 
             // Mock DB chain: db.prepare().all()
@@ -114,7 +114,7 @@ describe('HDHomeRun Controller', () => {
                 },
                 {
                     GuideNumber: '2',
-                    GuideName: 'Channel 3',
+                    GuideName: 'Channel 3 [redacted]',
                     URL: 'http://localhost:3000/hdhr/testtoken/stream/3.ts'
                 }
             ]);

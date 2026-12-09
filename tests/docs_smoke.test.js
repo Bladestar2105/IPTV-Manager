@@ -31,7 +31,8 @@ describe('documentation smoke checks', () => {
     const readme = readRepoFile('README.md');
 
     expect(readme).toContain('raw.githubusercontent.com/Bladestar2105/IPTV-Manager/main/scripts/update.sh');
-    expect(readme).toContain('sudo ./scripts/update.sh');
+    expect(readme).toContain('updater="$(mktemp)"');
+    expect(readme).toContain('-o "$updater" && sudo bash "$updater"');
   });
 
   it('documents runtime environment variables used by the server', () => {

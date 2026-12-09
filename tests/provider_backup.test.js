@@ -2,15 +2,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as streamController from '../src/controllers/streamController.js';
 import { PassThrough, Writable } from 'node:stream';
+import { EventEmitter } from 'node:events';
 
 // Mocks
-const { mockDb, mockFetch, mockProviderPoolAll, mockFfmpeg, mockFfmpegCommand } = vi.hoisted(() => {
-    const mockFfmpegCommand = {
-        inputFormat: vi.fn().mockReturnThis(),
-        outputOptions: vi.fn().mockReturnThis(),
-        on: vi.fn().mockReturnThis(),
-        pipe: vi.fn()
-    };
+const { mockDb, mockFetch, mockProviderPoolAll, spawn } = vi.hoisted(() => {
     return {
         mockDb: {
             prepare: vi.fn(),
@@ -19,8 +14,7 @@ const { mockDb, mockFetch, mockProviderPoolAll, mockFfmpeg, mockFfmpegCommand } 
         },
         mockFetch: vi.fn(),
         mockProviderPoolAll: vi.fn(),
-        mockFfmpeg: vi.fn(() => mockFfmpegCommand),
-        mockFfmpegCommand
+        spawn: vi.fn()
     };
 });
 
@@ -66,6 +60,7 @@ vi.mock('../src/utils/crypto.js', () => ({
 }));
 
 vi.mock('../src/config/constants.js', () => ({
+    FFMPEG_PATH: '/test/ffmpeg',
     DEFAULT_USER_AGENT: 'TestAgent',
     BCRYPT_ROUNDS: 1,
     DATA_DIR: '/tmp',
@@ -73,10 +68,7 @@ vi.mock('../src/config/constants.js', () => ({
     EPG_DB_PATH: ':memory:'
 }));
 
-// Mock fluent-ffmpeg module
-vi.mock('fluent-ffmpeg', () => ({
-    default: mockFfmpeg
-}));
+vi.mock('child_process', () => ({spawn}));
 
 describe('Stream Controller - Backup Failover', () => {
     let mockReq, mockRes;
@@ -189,24 +181,31 @@ describe('Stream Controller - Backup Failover', () => {
     });
 
     it('should transcode a transport stream to MP3 for radio clients', async () => {
+        spawn.mockImplementationOnce(() => {
+            const child = Object.assign(new EventEmitter(), {
+                stdin: new PassThrough().resume(), stdout: new PassThrough(), stderr: new PassThrough()
+            });
+            child.stdin.on('finish', () => {
+                child.stdout.end('audio');
+                child.emit('close', 0);
+            });
+            return child;
+        });
         mockReq.path = '/live/u/p/123.mp3';
         mockReq.query.transcode = 'true';
         mockFetch.mockResolvedValueOnce({
             ok: true,
             status: 200,
             headers: { get: () => null },
-            body: { destroy: vi.fn() }
+            body: new PassThrough().end('transport')
         });
 
         await streamController.proxyLive(mockReq, mockRes);
 
         expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('/555.ts'), expect.any(Object));
-        expect(mockFfmpegCommand.outputOptions).toHaveBeenCalledWith([
-            '-vn',
-            '-c:a libmp3lame',
-            '-b:a 128k',
-            '-f mp3'
-        ]);
+        expect(spawn).toHaveBeenCalledWith('/test/ffmpeg', expect.arrayContaining([
+            '-vn', '-c:a', 'libmp3lame', '-b:a', '128k', '-f', 'mp3', 'pipe:1'
+        ]), expect.any(Object));
         expect(mockRes.setHeader).toHaveBeenCalledWith('Content-Type', 'audio/mpeg');
     });
 

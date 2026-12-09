@@ -108,7 +108,22 @@ describe('Security: M3U Injection', () => {
 
     // Also check that the original content is somewhat preserved but sanitized
     expect(output).toContain('Safe Name');
+    expect(output).not.toContain('evil.com');
     expect(output).toContain('Malicious Channel'); // It will be there, but on the same line (hopefully)
+  });
+
+  it('redacts private links before escaping playlist descriptions', async () => {
+    getXtreamUser.mockResolvedValue({ id: 1 });
+    const channel = {
+      user_channel_id: 1, name: 'Film', stream_type: 'movie',
+      plot: 'Watch https://youtu.be/example or https://panel.test/movie?token=private',
+      cast: 'Actor //cdn.test/private'
+    };
+    mockDb.prepare.mockReturnValue({ iterate: () => [channel] });
+    await playerPlaylist(req, res);
+    const output = res.write.mock.calls.map(([chunk]) => chunk).join('');
+    expect(output).toContain('plot="Watch https://youtu.be/example or [redacted]"');
+    expect(output).toContain('cast="Actor [redacted]"');
   });
 
   describe.each([
@@ -122,16 +137,16 @@ describe('Security: M3U Injection', () => {
         user_channel_id: 1,
         name: 'Channel',
         stream_type: 'live',
-        [field]: 'epg" injected="yes\r\n#EXTINF:-1,Injected\nhttps://evil.example/stream',
+        [field]: 'epg" injected="yes\r\n#EXTINF:-1,Injected\nextra',
       };
       mockDb.prepare.mockReturnValue({ iterate: () => [channel], all: () => [] });
 
       await playlist(req, res);
 
       const output = res.write.mock.calls.map(([chunk]) => chunk).join('');
-      expect(output).toContain('tvg-id="epg injected=yes #EXTINF:-1,Injected https://evil.example/stream"');
+      expect(output).toContain('tvg-id="epg injected=yes #EXTINF:-1,Injected extra"');
       expect(output.split('\n').filter(line => line.startsWith('#EXTINF:'))).toHaveLength(1);
-      expect(output).not.toContain('\nhttps://evil.example/stream');
+      expect(output).not.toContain('\nextra');
       expect(res.end).toHaveBeenCalled();
     });
   });
@@ -153,7 +168,7 @@ describe('Security: M3U Injection', () => {
       expect(output).toContain('#KODIPROP:inputstream.adaptive.license_key=\n');
       expect(output).not.toContain('evil.example');
     } else {
-      expect(output).toContain('={"keys":[]} #EXTINF:-1,Injected https://evil.example/stream\n');
+      expect(output).toContain('={"keys":[]} #EXTINF:-1,Injected [redacted]\n');
     }
     expect(output.split('\n').filter(line => line.startsWith('#EXTINF:'))).toHaveLength(1);
     expect(output).not.toContain('\nhttps://evil.example/stream');

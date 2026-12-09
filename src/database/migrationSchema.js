@@ -5,22 +5,22 @@ export function migrateProvidersSchema(db) {
 
     if (!columns.includes('user_id')) {
       db.exec('ALTER TABLE providers ADD COLUMN user_id INTEGER');
-      console.log('✅ DB Migration: user_id column added to providers');
+      console.log('DB Migration: user_id column added to providers');
     }
 
     if (!columns.includes('epg_update_interval')) {
       db.exec('ALTER TABLE providers ADD COLUMN epg_update_interval INTEGER DEFAULT 86400');
-      console.log('✅ DB Migration: epg_update_interval column added to providers');
+      console.log('DB Migration: epg_update_interval column added to providers');
     }
 
     if (!columns.includes('epg_enabled')) {
       db.exec('ALTER TABLE providers ADD COLUMN epg_enabled INTEGER DEFAULT 1');
-      console.log('✅ DB Migration: epg_enabled column added to providers');
+      console.log('DB Migration: epg_enabled column added to providers');
     }
 
     if (!columns.includes('timeshift_timezone')) {
       db.exec('ALTER TABLE providers ADD COLUMN timeshift_timezone TEXT');
-      console.log('✅ DB Migration: timeshift_timezone column added to providers');
+      console.log('DB Migration: timeshift_timezone column added to providers');
     }
   } catch (e) {
     console.error('Schema migration error:', e);
@@ -34,7 +34,7 @@ export function migrateChannelsSchema(db) {
 
     if (!columns.includes('original_sort_order')) {
       db.exec('ALTER TABLE provider_channels ADD COLUMN original_sort_order INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: original_sort_order column added to provider_channels');
+      console.log('DB Migration: original_sort_order column added to provider_channels');
     }
   } catch (e) {
     console.error('Channel Schema migration error:', e);
@@ -48,12 +48,12 @@ export function migrateChannelsSchemaExtended(db) {
 
     if (!columns.includes('tv_archive')) {
       db.exec('ALTER TABLE provider_channels ADD COLUMN tv_archive INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: tv_archive column added to provider_channels');
+      console.log('DB Migration: tv_archive column added to provider_channels');
     }
 
     if (!columns.includes('tv_archive_duration')) {
       db.exec('ALTER TABLE provider_channels ADD COLUMN tv_archive_duration INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: tv_archive_duration column added to provider_channels');
+      console.log('DB Migration: tv_archive_duration column added to provider_channels');
     }
   } catch (e) {
     console.error('Channel Extended Schema migration error:', e);
@@ -66,7 +66,7 @@ export function migrateCategoriesSchema(db) {
     const columns = tableInfo.map(c => c.name);
 
     if (!columns.includes('category_type')) {
-       console.log('🔄 Migrating category_mappings table schema...');
+       console.log('Migrating category_mappings table schema...');
 
        db.transaction(() => {
            // Rename old table
@@ -101,7 +101,7 @@ export function migrateCategoriesSchema(db) {
            db.prepare("DROP TABLE category_mappings_old").run();
        })();
 
-       console.log('✅ category_mappings table migrated');
+       console.log('category_mappings table migrated');
     }
   } catch (e) {
     console.error('Category Schema migration error:', e);
@@ -115,12 +115,12 @@ export function migrateChannelsSchemaV2(db) {
 
     if (!columns.includes('metadata')) {
       db.exec('ALTER TABLE provider_channels ADD COLUMN metadata TEXT');
-      console.log('✅ DB Migration: metadata column added to provider_channels');
+      console.log('DB Migration: metadata column added to provider_channels');
     }
 
     if (!columns.includes('mime_type')) {
       db.exec('ALTER TABLE provider_channels ADD COLUMN mime_type TEXT');
-      console.log('✅ DB Migration: mime_type column added to provider_channels');
+      console.log('DB Migration: mime_type column added to provider_channels');
     }
   } catch (e) {
     console.error('Channel Schema V2 migration error:', e);
@@ -149,13 +149,13 @@ export function migrateChannelsSchemaV3(db) {
     for (const col of newColumns) {
       if (!columns.includes(col.name)) {
         db.exec(`ALTER TABLE provider_channels ADD COLUMN ${col.name} ${col.type}`);
-        console.log(`✅ DB Migration: ${col.name} column added to provider_channels`);
+        console.log(`DB Migration: ${col.name} column added to provider_channels`);
         migrationNeeded = true;
       }
     }
 
     if (migrationNeeded) {
-        console.log('🔄 Backfilling provider_channels metadata...');
+        console.log('Backfilling provider_channels metadata...');
         const rows = db.prepare('SELECT id, metadata FROM provider_channels WHERE metadata IS NOT NULL').all();
 
         const updateStmt = db.prepare(`
@@ -187,7 +187,7 @@ export function migrateChannelsSchemaV3(db) {
                     // Ignore parsing errors
                 }
             }
-            console.log(`✅ Backfilled ${updated} channels`);
+            console.log(`Backfilled ${updated} channels`);
         });
 
         updateTransaction(rows);
@@ -230,7 +230,7 @@ export function migrateUserCategoriesType(db) {
 
     if (!columns.includes('type')) {
       db.exec("ALTER TABLE user_categories ADD COLUMN type TEXT DEFAULT 'live'");
-      console.log('✅ DB Migration: type column added to user_categories');
+      console.log('DB Migration: type column added to user_categories');
 
       // Backfill type from mappings
       const stmt = db.prepare(`
@@ -248,7 +248,7 @@ export function migrateUserCategoriesType(db) {
         )
       `);
       const info = stmt.run();
-      console.log(`✅ DB Migration: Backfilled type for ${info.changes} user categories`);
+      console.log(`DB Migration: Backfilled type for ${info.changes} user categories`);
     }
   } catch (e) {
     console.error('User Categories Type migration error:', e);

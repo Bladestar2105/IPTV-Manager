@@ -1,14 +1,15 @@
+import { finished, pipeline } from 'node:stream/promises';
 import { spawn } from 'child_process';
-import ffmpegPath from 'ffmpeg-static';
 import db from '../database/db.js';
 import streamManager from '../services/streamManager.js';
-import { providerSourceKey, redactUrl } from '../utils/helpers.js';
+import { providerSourceKey, sanitizeErrorMessage } from '../utils/helpers.js';
 import { fetchSafe, discardBody, readBodyWithLimit } from '../utils/network.js';
 import { isMp4Prefix, isTransportStreamPrefix, TRANSPORT_PREFIX_BYTES } from '../utils/clientMp4.js';
 import { validateClientTtml } from '../utils/clientTtml.js';
 import { createClientResourceUrl } from '../services/clientResourceService.js';
-import { upstreamRequestHeaders, withUpstreamCookies } from '../utils/clientCookies.js';
-import { DEFAULT_USER_AGENT } from '../config/constants.js';
+import { withUpstreamCookies } from '../utils/clientCookies.js';
+import { createVodMediaInput } from '../services/vodMediaInput.js';
+import { DEFAULT_USER_AGENT, FFMPEG_PATH } from '../config/constants.js';
 import {
   decodeSeriesEpisodeId,
   SERIES_EPISODE_ALIAS_MIN,
@@ -51,6 +52,7 @@ export function getChannel(streamId, userId) {
         p.timeshift_timezone,
         pc.tv_archive,
         pc.tv_archive_duration,
+        map.epg_channel_id AS manual_epg_id,
         COALESCE(map.epg_channel_id, pc.epg_channel_id) AS epg_channel_id,
         cat.user_id as category_owner_id,
         p.user_id as provider_owner_id
@@ -525,10 +527,11 @@ export function formatTrackLabel(language, codec, fallback) {
 
 export function parseFfmpegTracks(output) {
   const tracks = { audio: [], subtitles: [] };
-  const re = /Stream #0:(\d+)(?:\(([^)]+)\))?:\s*(Audio|Subtitle):\s*([^,\n]+)/ig;
+  const [input] = output.split(/^[ \t]*(?:Stream mapping:|Output #)/m, 1);
+  const re = /^[ \t]*Stream #0:(\d+)(?:\[[^\]\r\n]+\])?(?:\(([^)\r\n]+)\))?:[ \t]*(Audio|Subtitle):[ \t]*([^,\r\n]+)/gim;
   let match;
 
-  while ((match = re.exec(output)) !== null) {
+  while ((match = re.exec(input)) !== null) {
     const index = Number(match[1]);
     const language = match[2] || '';
     const kind = match[3].toLowerCase();
@@ -545,13 +548,9 @@ export function parseFfmpegTracks(output) {
   return tracks;
 }
 
-export function probeTracksWithFfmpeg(url, headers, res = null) {
+export function probeTracksWithFfmpeg(input, res = null) {
   return new Promise((resolve, reject) => {
-    const binary = ffmpegPath || 'ffmpeg';
-    const args = ['-hide_banner', ...buildFfmpegHeaderArgs(headers)];
-    args.push('-i', url, '-t', '0.1', '-f', 'null', '-');
-
-    const child = spawn(binary, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = input.spawn(['-t', '0.1', '-f', 'null', '-'], ['ignore', 'ignore', 'pipe']);
     let stderr = '';
     const disconnected = () => {
       clearTimeout(timeout);
@@ -564,8 +563,7 @@ export function probeTracksWithFfmpeg(url, headers, res = null) {
     }, 15000);
 
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-      if (stderr.length > 128000) stderr = stderr.slice(-128000);
+      if (stderr.length < 128000) stderr += chunk.toString().slice(0, 128000 - stderr.length);
     });
     child.on('error', (err) => {
       clearTimeout(timeout);
@@ -587,21 +585,70 @@ export function probeTracksWithFfmpeg(url, headers, res = null) {
   });
 }
 
-export function buildFfmpegHeaderArgs(headers) {
-  const headerStr = Object.entries(headers || {}).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
-  return headerStr.trim() ? ['-headers', headerStr] : [];
+async function openVodMediaInput(remoteUrl, backupStreamUrls, headers, req, res) {
+  const mediaHeaders = Object.fromEntries(Object.entries(headers)
+    .filter(([name]) => !/^(?:range|if-range|accept-encoding)$/i.test(name)));
+  mediaHeaders['Accept-Encoding'] = 'identity';
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  req?.once?.('aborted', abort);
+  res.once?.('close', abort);
+  let upstream;
+  try {
+    const result = await fetchWithBackups(remoteUrl, backupStreamUrls,
+      { headers: mediaHeaders, compress: false, signal: controller.signal }, { req, res });
+    upstream = result.response;
+    if (req?.aborted || res.destroyed || res.writableFinished) throw new Error('Media client disconnected');
+    const targetUrl = upstream.url || result.successfulUrl || remoteUrl;
+    const context = withUpstreamCookies(mediaHeaders, upstream, result.selectedUrl || remoteUrl);
+    discardBody(upstream);
+    const input = await createVodMediaInput(targetUrl, context);
+    if (!controller.signal.aborted) return input;
+    input.close();
+    throw new Error('Media client disconnected');
+  } finally {
+    discardBody(upstream);
+    req?.off?.('aborted', abort);
+    res.off?.('close', abort);
+  }
 }
 
-export function ffmpegUpstreamHeaders(result, headers, sourceUrl) {
-  const targetUrl = result.response.url || result.successfulUrl || sourceUrl;
-  return upstreamRequestHeaders(withUpstreamCookies(headers, result.response, result.selectedUrl || sourceUrl), targetUrl);
+export async function sendTrackInfo(res, remoteUrl, backupStreamUrls, headers, req) {
+  const input = await openVodMediaInput(remoteUrl, backupStreamUrls, headers, req, res);
+  try { res.json(await probeTracksWithFfmpeg(input, res)); }
+  finally { input.close(); }
 }
 
-export async function sendTrackInfo(res, remoteUrl, backupStreamUrls, headers) {
-  const result = await fetchWithBackups(remoteUrl, backupStreamUrls, { headers, redirect: 'follow' }, { res });
-  try { if (result.response && result.response.body && !result.response.body.destroyed) result.response.body.destroy(); } catch {}
-  const tracks = await probeTracksWithFfmpeg(result.response.url || result.successfulUrl || remoteUrl, ffmpegUpstreamHeaders(result, headers, remoteUrl), res);
-  res.json(tracks);
+async function sendFfmpegOutput(res, child, connectionId, source) {
+  const stop = () => {
+    source?.destroy();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  };
+  child.stderr.resume();
+  if (connectionId) attachStreamHeartbeat(child.stdout, connectionId);
+  const completed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('FFmpeg media processing failed')));
+  });
+  res.once('close', stop);
+  if (res.destroyed) stop();
+  try {
+    // Wait for FFmpeg's exit status and the final bytes before completing HTTP.
+    // stdout can close first on a decoder error, or drain last on a slow client.
+    await Promise.all([
+      completed,
+      pipeline(child.stdout, res, { end: false }),
+      source && pipeline(source, child.stdin),
+    ]);
+    res.end();
+    await finished(res, { readable: false, cleanup: true });
+  } finally {
+    res.off('close', stop);
+    child.stdout.unpipe(res);
+    child.stdout.destroy();
+    stop();
+    await completed.catch(() => {});
+  }
 }
 
 export async function sendSubtitleTrack(res, remoteUrl, backupStreamUrls, headers, req) {
@@ -611,39 +658,23 @@ export async function sendSubtitleTrack(res, remoteUrl, backupStreamUrls, header
     return;
   }
 
-  const result = await fetchWithBackups(remoteUrl, backupStreamUrls, { headers, redirect: 'follow' }, { req, res });
-  try { if (result.response && result.response.body && !result.response.body.destroyed) result.response.body.destroy(); } catch {}
-  if (req.aborted || res.destroyed || res.writableFinished) throw new Error('Media client disconnected');
-
-  await new Promise((resolve, reject) => {
-    const binary = ffmpegPath || 'ffmpeg';
-    const args = ['-hide_banner', ...buildFfmpegHeaderArgs(ffmpegUpstreamHeaders(result, headers, remoteUrl)), '-i', result.response.url || result.successfulUrl || remoteUrl, '-map', `0:${subtitleTrack}`, '-f', 'webvtt', '-'];
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '';
-
+  const input = await openVodMediaInput(remoteUrl, backupStreamUrls, headers, req, res);
+  try {
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    const child = input.spawn(['-map', `0:${subtitleTrack}`, '-f', 'webvtt', '-'], ['ignore', 'pipe', 'pipe']);
+    await sendFfmpegOutput(res, child);
+  } finally { input.close(); }
+}
 
-    child.stdout.on('data', (chunk) => res.write(chunk));
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-      if (stderr.length > 32000) stderr = stderr.slice(-32000);
-    });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(stderr || 'ffmpeg subtitle extraction failed'));
-        return;
-      }
-      res.end();
-      resolve();
-    });
-    if (typeof res.on === 'function') {
-      res.on('close', () => {
-        try { child.kill('SIGKILL'); } catch {}
-      });
-    }
-  });
+export async function sendVodTranscode(req, res, remoteUrl, backupStreamUrls, headers, connectionId) {
+  const input = await openVodMediaInput(remoteUrl, backupStreamUrls, headers, req, res);
+  try {
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Connection', 'keep-alive');
+    const child = input.spawn([...buildVodOutputOptions(req), '-'], ['ignore', 'pipe', 'pipe']);
+    await sendFfmpegOutput(res, child, connectionId);
+  } finally { input.close(); }
 }
 
 export function selectedTrackIndex(value) {
@@ -655,20 +686,70 @@ export function hasSelectedVodTracks(req) {
   return selectedTrackIndex(req.query.audio_track) !== null || selectedTrackIndex(req.query.subtitle_track) !== null;
 }
 
+function aacOptions(req, transport = false) {
+  const options = ['-c:v', 'copy', '-c:a', 'aac'];
+  const stereo = req.query.audio_stereo === 'true';
+  // Match the player's first track instead of switching languages when
+  // a later track has more channels. Explicit VOD mappings stay unchanged.
+  if (stereo && transport) options.push('-map', '0:v:0?', '-map', '0:a:0?');
+  if (stereo) options.push('-profile:a', 'aac_low', '-ac', '2', '-ar', '48000');
+  if (stereo || transport) options.push('-b:a', '128k');
+  return options;
+}
+
+// Bound startup even for long GOPs and audio-only streams without keyframes.
+const fragmentedMp4 = ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '1000000'];
+
+export async function sendTransportTranscode(req, res, remoteUrl, backupUrls, headers, format, connectionId) {
+  // The reserved response is also what streamManager destroys on an admin stop.
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  let upstream;
+  try {
+    const result = await fetchWithBackups(remoteUrl, backupUrls, { headers, signal: controller.signal }, { req, res });
+    upstream = result.response;
+    if (res.destroyed || req.aborted) return;
+    const type = {mp3: 'audio/mpeg', mp4: 'video/mp4', mpegts: 'video/mp2t'}[format];
+    res.setHeader('Content-Type', type);
+    res.setHeader('Cache-Control', 'no-store');
+    const options = format === 'mp3'
+      ? ['-vn', '-c:a', 'libmp3lame', '-b:a', '128k', '-f', 'mp3']
+      : [...aacOptions(req, true), ...(format === 'mp4' ? fragmentedMp4 : ['-f', 'mpegts'])];
+    // Only Manager opens provider connections. FFmpeg receives TS on stdin.
+    const child = spawn(FFMPEG_PATH, [
+      '-hide_banner', '-nostdin', '-abort_on', 'empty_output', '-protocol_whitelist', 'pipe', '-f', 'mpegts', '-i', 'pipe:0',
+      ...options, 'pipe:1'
+    ], {stdio: ['pipe', 'pipe', 'pipe']});
+    await sendFfmpegOutput(res, child, connectionId, upstream.body);
+  } catch {
+    if (res.destroyed || req.aborted) return;
+    console.warn('Transport stream conversion failed');
+    if (res.headersSent) res.destroy();
+    else {
+      res.removeHeader('Content-Type');
+      res.sendStatus(502);
+      await finished(res, { readable: false, cleanup: true }).catch(() => {});
+    }
+  } finally {
+    res.off('close', abort);
+    discardBody(upstream);
+    await streamManager.remove(connectionId);
+  }
+}
+
 export function buildVodOutputOptions(req) {
   const audioTrack = selectedTrackIndex(req.query.audio_track);
   const subtitleTrack = selectedTrackIndex(req.query.subtitle_track);
-  const options = ['-map 0:v:0?'];
+  const options = ['-map', '0:v:0?'];
 
-  if (audioTrack !== null) options.push('-map 0:' + audioTrack);
-  else options.push('-map 0:a:0?');
-  if (subtitleTrack !== null) options.push('-map 0:' + subtitleTrack);
+  if (audioTrack !== null) options.push('-map', '0:' + audioTrack);
+  else options.push('-map', '0:a:0?');
+  if (subtitleTrack !== null) options.push('-map', '0:' + subtitleTrack);
 
-  options.push('-c:v copy');
-  options.push('-c:a aac');
-  if (subtitleTrack !== null) options.push('-c:s mov_text');
-  options.push('-f mp4');
-  options.push('-movflags frag_keyframe+empty_moov');
+  options.push(...aacOptions(req));
+  if (subtitleTrack !== null) options.push('-c:s', 'mov_text');
+  options.push(...fragmentedMp4);
   return options;
 }
 
@@ -767,21 +848,12 @@ export async function fetchWithBackups(primaryUrl, backupUrls, options, { req, r
             }
             upstream.body?.destroy?.();
             // Non-success responses advance to the next backup.
-            console.warn(`Connection failed to ${redactUrl(u)}: ${upstream.status}`);
-
-            if (upstream.status === 407) {
-                const authHeader = upstream.headers.get('proxy-authenticate') || upstream.headers.get('www-authenticate');
-                console.warn(`Stream proxy error: HTTP 407 for ${redactUrl(u)}`);
-                if (authHeader) {
-                    console.warn(`Upstream requested authentication: ${authHeader}`);
-                }
-            }
-
+            console.warn(`Connection failed to ${sanitizeErrorMessage(u)}: ${upstream.status}`);
             lastError = new Error(`HTTP ${upstream.status}`);
         } catch (e) {
             // Header timeouts advance failover; only caller cancellation stops it.
             if (req?.aborted || res?.destroyed || (e.name === 'AbortError' && fetchOptions.signal?.aborted)) throw e;
-            console.warn(`Connection error to ${redactUrl(u)}: ${e.message}`);
+            console.warn(`Connection error to ${sanitizeErrorMessage(u)}: ${sanitizeErrorMessage(e)}`);
             lastError = e;
         }
     }

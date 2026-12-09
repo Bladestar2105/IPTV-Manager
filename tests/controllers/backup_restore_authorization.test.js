@@ -19,7 +19,7 @@ vi.mock('../../src/services/cacheService.js', () => ({
   clearChannelsCache: vi.fn(),
 }));
 
-import db, { initDb } from '../../src/database/db.js';
+import db, { initDb, openDbConnection } from '../../src/database/db.js';
 import { createBackup, restoreBackup } from '../../src/controllers/backupController.js';
 import { clearChannelsCache } from '../../src/services/cacheService.js';
 
@@ -93,6 +93,39 @@ describe('user backup restore authorization', () => {
     const payload = JSON.parse(db.prepare('SELECT data FROM user_backups WHERE id = ?').get(backupId).data);
     expect(payload.format_version).toBe(2);
     expect(payload.assignment_provenance_version).toBe(1);
+  });
+
+  it('reserves the fifth backup slot before collecting the snapshot', () => {
+    for (let i = 0; i < 4; i++) addBackup(backupData(1));
+    const otherWorker = openDbConnection();
+    otherWorker.pragma('busy_timeout = 0');
+    const insert = otherWorker.prepare(`
+      INSERT INTO user_backups (user_id, name, timestamp, category_count, channel_count, data)
+      VALUES (1, 'another backup', 1, 0, 0, '{}')
+    `);
+    const prepare = db.prepare.bind(db);
+    const prepareSpy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      if (sql.startsWith('SELECT * FROM user_categories')) {
+        try { insert.run(); } catch (error) {
+          if (error.code !== 'SQLITE_BUSY') throw error;
+        }
+      }
+      return prepare(sql);
+    });
+    const req = { params: { userId: '1' }, user: { id: 1, is_admin: false }, body: { name: 'fifth backup' } };
+    const result = response();
+
+    try { createBackup(req, result); } finally {
+      prepareSpy.mockRestore();
+      otherWorker.close();
+    }
+
+    expect(result.json).toHaveBeenCalledWith({ id: expect.any(Number), success: true });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM user_backups WHERE user_id = 1').get().count).toBe(5);
+    const overLimit = response();
+    createBackup(req, overLimit);
+    expect(overLimit.status).toHaveBeenCalledWith(400);
+    expect(overLimit.json).toHaveBeenCalledWith({ error: 'Backup limit reached' });
   });
 
   it('does not resurrect a revoked historical admin grant for a normal user', () => {

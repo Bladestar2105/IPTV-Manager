@@ -14,28 +14,6 @@ vi.mock('../../src/utils/network.js', async importOriginal => ({
   }))
 }));
 
-// Mock the Xtream client to return a predictable set of channels
-vi.mock('@iptv/xtream-api', () => {
-  return {
-    Xtream: class {
-      constructor() {}
-      getChannels() {
-        return Promise.resolve([
-          {
-            num: 1,
-            name: 'DE RTL',
-            stream_type: 'live',
-            stream_id: 1234,
-            stream_icon: 'logo.png',
-            epg_channel_id: 'rtl',
-            category_id: '10', // Live category
-          }
-        ]);
-      }
-    }
-  };
-});
-
 describe('Sync Service Functional Tests', () => {
   let userId;
   let providerId;
@@ -87,26 +65,23 @@ describe('Sync Service Functional Tests', () => {
     vi.restoreAllMocks();
   });
 
-  it('should sync the live channel and assign to user category', async () => {
+  it('keeps live assignments through the first empty snapshot and gives a confirmed movie replacement a fresh identity', async () => {
     // 1. Perform first sync. The mock returns a live channel with category 10 and stream_id 1234.
-    const result = await performSync(providerId, userId, { mode: 'manual', actor, allowCrossOwner: true });
-
-    expect(result.channelsAdded).toBe(1);
+    const options = { mode: 'manual', actor, allowCrossOwner: true };
+    expect((await performSync(providerId, userId, options)).channelsAdded).toBe(1);
 
     // Verify channel is in provider_channels
-    const pc = db.prepare('SELECT * FROM provider_channels WHERE provider_id = ? AND remote_stream_id = 1234').get(providerId);
-    expect(pc).toBeDefined();
-    expect(pc.stream_type).toBe('live');
-    expect(pc.original_category_id).toBe(10);
+    const old = db.prepare('SELECT * FROM provider_channels WHERE provider_id = ? AND remote_stream_id = 1234').get(providerId);
+    expect(old).toMatchObject({ stream_type: 'live', original_category_id: 10 });
 
     // Verify channel is assigned to user_channels
-    const uc = db.prepare('SELECT * FROM user_channels WHERE provider_channel_id = ?').get(pc.id);
+    const uc = db.prepare('SELECT * FROM user_channels WHERE provider_channel_id = ?').get(old.id);
     expect(uc).toBeDefined();
     expect(uc.user_category_id).toBe(userCategoryId);
-  });
-
-  it('should remove the channel from the user category when it changes stream type (e.g., to movie)', async () => {
-    // 2. Now simulate the provider updating the channel. They keep stream_id 1234, but change stream_type to 'movie'.
+    const manual = db.prepare("INSERT INTO user_categories (user_id, name) VALUES (?, 'Favorites')").run(userId).lastInsertRowid;
+    db.prepare(`INSERT INTO user_channels (user_category_id, provider_channel_id, assignment_origin)
+                VALUES (?, ?, 'manual')`).run(manual, old.id);
+    db.prepare("INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (?, 'News')").run(old.id);
 
     // We update the mock inside this test block.
     // We mock fetchSafe to simulate the get_vod_streams endpoint returning our modified channel.
@@ -133,24 +108,19 @@ describe('Sync Service Functional Tests', () => {
       };
     });
 
-    // The Xtream SDK client needs to return empty for live channels so the VOD is the only thing processed for 1234
-    const xtreamApi = await import('@iptv/xtream-api');
-    xtreamApi.Xtream.prototype.getChannels = vi.fn().mockResolvedValue([]);
+    expect((await performSync(providerId, userId, options)).status).toBe('success');
+    expect(db.prepare('SELECT * FROM provider_channels WHERE id = ?').get(old.id)).toEqual(old);
+    expect(db.prepare('SELECT * FROM user_channels WHERE provider_channel_id = ?').all(old.id)).toHaveLength(2);
+    expect(db.prepare('SELECT * FROM epg_channel_mappings WHERE provider_channel_id = ?').all(old.id)).toHaveLength(1);
 
-    // Perform second sync
-    const result = await performSync(providerId, userId, { mode: 'manual', actor, allowCrossOwner: true });
-
-    expect(result.channelsUpdated).toBe(1); // The channel 1234 should have been updated
-
-    // Verify channel in provider_channels has been updated to movie
+    const result = await performSync(providerId, userId, options);
+    expect(result.channelsAdded).toBe(1);
     const pc = db.prepare('SELECT * FROM provider_channels WHERE provider_id = ? AND remote_stream_id = 1234').get(providerId);
-    expect(pc).toBeDefined();
+    expect(pc.id).not.toBe(old.id);
     expect(pc.stream_type).toBe('movie');
     expect(pc.name).toBe('AR Filmname');
 
-    // Verify channel was REMOVED from the original 'Live TV' user category
-    // because its type changed and it no longer matches the mapping '10_live'.
-    const uc = db.prepare('SELECT * FROM user_channels WHERE provider_channel_id = ? AND user_category_id = ?').get(pc.id, userCategoryId);
-    expect(uc).toBeUndefined(); // Should be undefined (deleted)
+    expect(db.prepare('SELECT * FROM user_channels WHERE provider_channel_id IN (?, ?)').all(old.id, pc.id)).toEqual([]);
+    expect(db.prepare('SELECT * FROM epg_channel_mappings WHERE provider_channel_id IN (?, ?)').all(old.id, pc.id)).toEqual([]);
   });
 });

@@ -108,4 +108,25 @@ describe('Auth Controller - OTP Login', () => {
             expect(res.status).not.toHaveBeenCalledWith(401);
         }
     });
+
+    it('records an invalid second factor as a failed login', async () => {
+        const user = {
+            id: 1, username: 'admin', password: '$2b$10$hash',
+            is_active: 1, otp_enabled: 1, otp_secret: 'secret', is_admin: 1
+        };
+        const run = vi.fn();
+        db.prepare.mockImplementation(sql => ({
+            run,
+            get: () => sql.includes('FROM admin_users') ? user : { count: 1 }
+        }));
+        bcrypt.compare.mockResolvedValue(true);
+        verifySync.mockReturnValueOnce({ valid: false });
+        req.body = { username: 'admin', password: 'password', otp_code: '123456' };
+
+        await authController.login(req, res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(res.json).toHaveBeenCalledWith({ error: 'invalid_otp' });
+        expect(run).toHaveBeenCalledWith(req.ip, 'login_failed', 'User: admin', expect.any(Number));
+    });
 });

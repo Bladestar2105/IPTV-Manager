@@ -380,6 +380,10 @@ authoritative empty snapshot permits cleanup. Failed, invalid, or incomplete
 responses do not advance the empty-snapshot counter. A provider with no local
 rows may accept an empty catalog immediately.
 
+If several media types share a remote ID, the existing type keeps that ID
+until its removal is confirmed. A replacement of a different type gets a new
+internal channel ID. It cannot inherit the old channel's assignments or grants.
+
 `POST /api/providers/bulk-url` is admin-only. It replaces matching provider
 base URLs across all users, for example `from_url: "http://provider1.com"` to
 `to_url: "http://provider2.com"`. Default provider EPG URLs under
@@ -464,9 +468,27 @@ assignment ID do not depend on source row order.
 - `POST /api/mapping/suggest`
 - `POST /api/mapping/auto`
 
+`GET /api/epg/now` covers the shared guide catalog. If several configured feeds
+have a current programme for one ID, custom feeds take precedence and the
+lowest source ID breaks ties.
+
 `GET /api/epg/schedule` is scoped to the authenticated user's visible channels
 and, for share guests, to the share's allowed channel list. The web player uses
 this endpoint for timeline data after rendering the channel list.
+
+Some upstream feeds use URLs as channel IDs. Playlists, guide responses and
+non-admin mapping views replace IDs containing `//` with a stable
+`mgr-epg-` alias. IDs that already match the reserved alias format also get
+an alias. Ordinary IDs stay unchanged. Non-admin manual mapping resolves the
+alias to the original guide ID. Admin management views and stored mappings
+keep the originals. Refresh playlists together with guide data after upgrading
+or rotating the installation encryption key.
+
+Removing a guide source, provider, or provider owner also removes the affected
+guide data. A conflicting guide refresh returns HTTP `409`. Retry after it
+finishes. Clearing all guide data preserves manual mappings and resets both
+provider and custom refresh schedules. Pending archive responses from before
+the clear are discarded.
 
 `POST /api/mapping/auto` accepts `background: true` and returns a `job_id`.
 Poll `GET /api/mapping/jobs/:id` for `status`, `progress`, and `matched`.
@@ -480,6 +502,17 @@ a server restart.
 Admins may pass `all_providers: true` to auto-map or reset EPG mappings across
 all providers.
 
+Auto-mapping keeps existing valid selections, including temporarily programme-empty
+IDs. A missing selected ID can be repaired when exactly one programme-backed ID
+differs only in case. An exact full channel-name replacement is also allowed when
+the selection was the provider's native ID; differing manual choices are preserved.
+Case or name ambiguity is left for manual selection. New mappings prefer IDs with
+current/future programmes when available; catalog-only provider API fallback remains
+available for channels without a populated guide match. Full-catalog exact ID
+spelling and ambiguity are preserved during that preference. `matched` counts changes actually saved.
+Category/provider authorization and concurrent manual corrections are rechecked
+before saving results. Shared mapping changes invalidate all channel-list caches.
+
 Provider-scoped mapping reads require provider ownership and the
 `provider_access` permission. Provider catalog reads used by a user's own list
 editor do not require that setting.
@@ -491,7 +524,12 @@ category-mapping edits.
 
 XMLTV imports replace existing guide data only after the `tv` root closes and
 no channel or retained programme is left unfinished. Truncated downloads and
-import errors retain the previous guide. Catalog synchronization uses the safe HTTP transport with
+import errors retain the previous guide. When a source changes an ID, imports
+preserve referenced legacy IDs if the incoming replacement is uniquely identified
+by case or the same former source channel name and has current/future programmes.
+Incoming IDs remain available too. Selected IDs and retained catch-up history stay
+usable without rewriting manual mappings; ambiguous replacements are not guessed.
+Catalog synchronization uses the safe HTTP transport with
 response-header and body deadlines and a bounded response size.
 
 ## User Backups
@@ -530,11 +568,38 @@ are deterministic; authorization is recalculated fail-closed. The optional
 - `POST /api/settings`
 - `GET /api/client-logs`
 - `POST /api/client-logs`
+- `POST /api/client-logs/search`
 - `DELETE /api/client-logs`
 
 `POST /api/client-logs` accepts unauthenticated client log submissions and is
-protected by the client-log rate limiter. `GET` and `DELETE` require an admin
-JWT.
+protected by the client-log rate limiter. New entries mask recognized URL
+credentials before truncation. Existing entries are unchanged. Avoid sending
+secrets in free text. The raw list, grouped search and deletion require an
+admin JWT.
+
+`POST /api/client-logs/search` reads retained logs without changing them. Send
+a JSON object with optional fields. Use an empty object to search all logs.
+The dashboard interprets the date filters in local time and includes the
+entire final minute. Clearing the log deletes all entries, including any
+hidden by the active filters.
+
+- `level` accepts `debug`, `info`, `warn`, or `error`.
+- `from` and `to` are inclusive nonnegative Unix timestamps in whole seconds.
+- `search` matches literal, Unicode case-insensitive text in the message,
+  stack, or browser user agent. It accepts up to 1000 UTF-16 code units.
+- `offset` skips this many groups and defaults to `0`.
+- `limit` is an integer from `1` to `100` and defaults to `50`.
+
+The response contains `logs`, `hasMore`, and `snapshot`. Pass the same
+nonnegative integer `snapshot` on subsequent pages to exclude newer inserts.
+Deleted or expired rows disappear immediately. Omit it to refresh the results.
+
+Each group contains `level`, `message`, `stack`, `user_agent`, `count`,
+`first_seen`, and `last_seen`. The filters apply to individual entries before grouping. Groups use exact matches
+on `level`, `message`, and `stack`, treating a missing stack as empty.
+`first_seen` and `last_seen` are Unix timestamps in seconds. The user agent
+comes from the latest matching entry. Groups are ordered by `last_seen` with
+newest first. When timestamps match, the higher entry ID sorts first.
 
 - `GET /api/security/logs`
 - `DELETE /api/security/logs`
@@ -552,9 +617,21 @@ JWT.
 - `PUT /api/sync-configs/:id`
 - `DELETE /api/sync-configs/:id`
 
-`POST /api/import` expects the multipart file field `file`. An unexpected file
-field returns HTTP `400` with `{"error":"Unexpected field"}`; this response
-remains stable across upload-library updates.
+`POST /api/export` and `POST /api/import` require an admin JWT. The import
+checks permissions before reading the multipart upload. It expects a `file`
+field and a `password` field. An unexpected file field returns HTTP `400`
+with `{"error":"Unexpected field"}`.
+
+A full export includes providers without an owner, even on a system with no
+regular users. A single-user export only includes that user's providers.
+Import preserves an explicitly unowned provider and rechecks assignment
+permissions against the destination's cross-owner policy.
+
+Export archives include EPG channel overrides for the provider channels they
+contain. A single-user export includes overrides for that user's providers.
+Import reconnects overrides to the restored channels and accepts older archives
+without the optional `epg_channel_mappings` field. The destination resolves the
+stored guide IDs against its own EPG catalog.
 
 Sync configs accept an optional `sync_series_episodes` flag (default `1`).
 When enabled, each provider sync also fetches series episodes via
@@ -645,6 +722,12 @@ dates, Unix seconds or Unix milliseconds; an unset expiry means unlimited.
 - `DELETE /api/shares/:token`
 - `GET /share/:slug`
 
+Share creation and updates accept optional `start_time` and `end_time` as ISO
+dates, ISO timestamps, or numeric Unix milliseconds. Use a timezone offset
+for unambiguous times. Omitted, null, and empty values leave that side open.
+Bounds are inclusive and stored in seconds. Invalid dates, reversed intervals,
+and bounds within Unix second zero return HTTP `400` without saving changes.
+
 New short-link slugs keep a readable name prefix and add a cryptographically
 random suffix. Existing stored slugs remain valid. Public slugs and share
 management tokens are treated as bearer credentials and redacted from request
@@ -662,9 +745,11 @@ Client-facing artwork URLs in Xtream, M3U, player JSON, XMLTV and Stalker/MAG
 responses hide provider and unknown CDN URLs behind absolute Manager URLs.
 Public metadata/artwork links on YouTube (including youtu.be/ytimg), IMDb
 (including m.media-amazon.com), TMDB and TVDB may remain direct. This explicit
-policy is centralized in `src/utils/clientResourcePolicy.js`; unknown hosts,
+policy is centralized in `src/utils/clientResourcePolicy.js`. Unknown hosts,
 credential-bearing URLs and DRM license endpoints remain proxied. YouTube
 trailers are deliberately direct and are not cached by Manager.
+When a private URL appears inside descriptive metadata, the client receives
+`[redacted]` in its place. Approved public metadata links can remain in the text.
 Public exceptions also require credential-free effective request headers and
 path/query/fragment data without embedded provider URLs or secrets. Restricted WebUI
 catalog, category and EPG mapping responses follow the same artwork policy;
@@ -826,6 +911,10 @@ administrative import/export remain management data, not client playback URLs.
 
 ## Xtream and Player Compatibility
 
+Failed password checks count toward login protection even when a token was
+also supplied. Token-based player paths use reserved credential placeholders
+so expired playback tokens do not generate repeated password failures.
+
 The authentication response is also available through `action=get_profile` and
 `action=get_server_info`. `user_info.exp_date` is a Unix-seconds string or `null`
 for unlimited accounts. `server_info` uses the request's public host, port and
@@ -850,6 +939,7 @@ assignment.
 - `GET /player_api.php?action=get_epg_batch&stream_ids=<ids>&date=<YYYY-MM-DD>`
 - `GET /get.php`
 - `GET /xmltv.php`
+- `HEAD /xmltv.php`
 - `GET /api/player/playlist`
 - `GET /api/player/channels.json`
 
@@ -900,9 +990,43 @@ Invalid and duplicate IDs are ignored. For the requested UTC date, all linked
 programs are returned by default. An explicit positive `limit` limits programs
 per channel to the client's requested count, without a server-side maximum.
 
-`xmltv.php` supports streaming HTTP gzip compression when the client sends
-`Accept-Encoding: gzip`. Custom clients can also request the IPTV-Manager
-extension `xmltv.php?gzip=1`; this is not an Xtream-specific parameter.
+`xmltv.php` returns the XMLTV guide for the authenticated account or share.
+When feeds reuse an XML ID, the export chooses one channel and logo. It prefers
+a feed with current or upcoming programmes, then retained history, then an
+empty listing. Within each tier it prefers the assigned channel's own provider
+for native IDs, then a custom source, then another provider. The lowest source
+ID breaks remaining ties. Existing manual mappings identify a channel by XML
+ID only.
+
+The web schedule also selects one primary feed per XML ID. Stream-specific
+Xtream and Stalker responses can select a feed separately for each assignment.
+With catch-up enabled, completed programmes inside the authorized channel's
+archive window can fill gaps. New archive lookups are stored per provider
+channel and guide ID. When several different channels share one XML ID, the
+combined guide omits ambiguous archive supplements. Stream-specific requests
+can still use their own history.
+
+Older versions mixed downloaded archive entries and imported guide history.
+The upgrade keeps the stored rows until normal expiry. Completed provider
+entries of uncertain origin are excluded because they cannot be reliably
+assigned to a channel. History may be shorter until the next guide import or
+archive lookup. Programmes no longer supplied upstream may remain unavailable.
+
+Send `Accept-Encoding: gzip` or use the Manager extension `?gzip=1` to request
+gzip. Manager generates the requested representation in a temporary file before
+sending headers, so large guides may take time to prepare. The `SQLITE_TMPDIR`
+directory needs enough space for each concurrent export.
+
+- `Content-Length` gives the exact number of response body bytes, including
+  gzip encoding when used. Use it for progress measured in bytes transferred.
+- `X-EPG-Uncompressed-Length` gives the exact number of UTF-8 XML bytes after
+  decoding. Use it when the HTTP client automatically decompresses the body.
+  Allowed cross-origin browser clients can read this header.
+
+`HEAD /xmltv.php` prepares the current guide and returns the same size headers
+for the requested encoding without a body. Use the headers from the actual
+download for progress because the guide is generated separately for every
+request and its contents can change between requests.
 
 `get.php` expands each series into one playlist entry per episode
 (`<Series Name> SXX EXX`) like a native Xtream panel, using episodes cached by
@@ -963,6 +1087,7 @@ repopulates it with series-scoped keys.
 - `GET /series/:username/:password/:episode_id.:ext?tracks=true`
 - `GET /timeshift/:username/:password/:duration/:start/:stream_id.ts`
 - `GET /timeshift/:username/:password/:duration/:start/:stream_id.m3u8`
+- `GET /timeshift/:username/:password/:duration/:start/:stream_id.mp4`
 - `GET /live/mpd/token/auth/:stream_id/*`
 - `GET /live/token/auth/:stream_id.ts`
 - `GET /live/token/auth/:stream_id.m3u8`
@@ -977,6 +1102,28 @@ repopulates it with series-scoped keys.
 - `GET /series/token/auth/:episode_id.:ext?subtitle_track=<index>&subtitle_format=vtt`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.ts`
 - `GET /timeshift/token/auth/:duration/:start/:stream_id.m3u8`
+- `GET /timeshift/token/auth/:duration/:start/:stream_id.mp4`
+
+For live and timeshift playback, request `.mp4` for fragmented MP4 or
+`.ts?transcode=true` for MPEG-TS with AAC audio. Both require a working
+MPEG-TS source from the provider. A live HLS channel can use its equivalent
+TS source when available. HLS-only and DASH manifests are outside this path.
+Timeshift retains the same authorization and archive checks.
+
+Add `audio_stereo=true` to an audio transcode (including a movie or episode
+with `transcode=true` or an explicit `audio_track`) for AAC-LC stereo at
+48 kHz. Live and timeshift stereo conversion selects the first video and
+audio tracks. An explicit VOD audio selection takes priority. This flag alone
+does not start transcoding. Other clients keep their
+existing channel layout by default. Video is copied, so the player still needs
+support for the original video codec.
+
+Server-side track probes, subtitle extraction and movie or series transcoding
+accept single-file media. Manager relays byte ranges for the selected file and
+checks the upstream destination on every request and redirect. The native
+process uses a short-lived loopback proxy with a fixed input, while Manager
+keeps provider credentials and per-origin cookies. Playlists continue through
+the normal HLS and DASH manifest endpoints.
 
 ## Stalker/MAG (Experimental)
 

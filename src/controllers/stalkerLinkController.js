@@ -1,5 +1,6 @@
+import { guideChannelFields } from '../services/epgSelection.js';
 import db from '../database/db.js';
-import { getEpgProgramsForChannels } from '../services/epgService.js';
+import { getEpgProgramAtStart } from '../services/epgService.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { getBaseUrl, providerSourceKey } from '../utils/helpers.js';
 import { isArchiveProgram } from '../utils/archive.js';
@@ -101,7 +102,7 @@ function createArchiveLink(req, session, command) {
   }
 
   const channel = db.prepare(`
-    SELECT uc.id, pc.tv_archive, pc.tv_archive_duration,
+    SELECT uc.id, ${guideChannelFields},
            COALESCE(map.epg_channel_id, pc.epg_channel_id) AS epg_id
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -114,9 +115,8 @@ function createArchiveLink(req, session, command) {
     return emptyLink();
   }
 
-  const programs = getEpgProgramsForChannels(new Set([channel.epg_id]), start - 1, stop + 1, 10)
-    .get(channel.epg_id) || [];
-  if (!programs.some(program => Number(program.start) === start && Number(program.stop) === stop)) {
+  const program = getEpgProgramAtStart(channel, start);
+  if (!program || Number(program.stop) !== stop) {
     return emptyLink();
   }
 

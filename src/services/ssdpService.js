@@ -132,7 +132,7 @@ export function startSSDP() {
 
         socket.on('listening', () => {
             const address = socket.address();
-            console.log(`📡 SSDP Service listening on ${address.address}:${address.port}`);
+            console.log(`SSDP Service listening on ${address.address}:${address.port}`);
 
             try {
                 // Increase TTL for better reachability
@@ -146,7 +146,7 @@ export function startSSDP() {
             cachedIps.forEach(ip => {
                 try {
                     socket.addMembership(SSDP_ADDRESS, ip);
-                    console.log(`📡 SSDP: Joined multicast group on ${ip}`);
+                    console.log(`SSDP: Joined multicast group on ${ip}`);
                 } catch (e) {
                     console.warn(`SSDP: Failed to join multicast group on ${ip}:`, e.message);
                 }
@@ -154,7 +154,7 @@ export function startSSDP() {
         });
 
         socket.on('message', (msg, rinfo) => {
-            // 🛡️ Security: Only respond to local/private IPs (SSRF protection reused)
+            // Security: Only respond to local/private IPs (SSRF protection reused)
             // isUnsafeIP returns true for private IPs (10.*, 192.168.*, 127.*, etc.)
             // We want to allow these and block public IPs.
             if (process.env.NODE_ENV !== 'test') {

@@ -242,10 +242,6 @@ export function acquireSourceLock(sourceKey, operation, options = {}) {
   return acquireLock(sourceLockKey(sourceKey), operation, options);
 }
 
-export function releaseProviderLock(lock, cooldownSeconds = 0) {
-  if (lock && typeof lock.release === 'function') lock.release(cooldownSeconds);
-}
-
 /** True when this lock row is a cooldown rather than a live operation. */
 export function isCooldownHolder(holder) {
   return typeof holder?.operation === 'string' && holder.operation.endsWith(COOLDOWN_SUFFIX);

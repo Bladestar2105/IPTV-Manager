@@ -9,7 +9,7 @@ let currentDb, firstDb, secondDb, directory;
 const { importer } = vi.hoisted(() => ({importer: vi.fn()}));
 vi.mock('../src/database/db.js', () => ({get default() {return currentDb;}, openLatencyDbConnection: () => currentDb}));
 vi.mock('../src/database/epgDb.js', () => ({default: {}}));
-vi.mock('../src/config/constants.js', () => ({EPG_DB_PATH: ':memory:'}));
+vi.mock('../src/config/constants.js', () => ({get DATA_DIR() {return directory;}, EPG_DB_PATH: ':memory:'}));
 vi.mock('../src/services/logoResolver.js', () => ({invalidateEpgLogosCache: vi.fn()}));
 vi.mock('../src/services/epgImportService.js', () => ({importEpgFromUrl: importer}));
 

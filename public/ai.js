@@ -103,8 +103,8 @@ window.aiUI = (() => {
       if (el(id)) el(id).disabled = busy;
     }
     for (const id of ['history', 'changes']) el(id)?.querySelectorAll('button').forEach(control => { control.disabled = busy; });
-    if (el('run')) el('run').disabled = submittingJob || linking || pendingContextWrites.size > 0;
-    if (el('link-start')) el('link-start').disabled = busy || pendingContextWrites.size > 0;
+    if (el('run')) el('run').disabled = busy;
+    if (el('link-start')) el('link-start').disabled = busy;
   }
   function status(key, scope = 'work') {
     updateJobControls();

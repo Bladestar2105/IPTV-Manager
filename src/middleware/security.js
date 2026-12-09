@@ -1,4 +1,6 @@
+import cluster from 'node:cluster';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { ClusterMemoryStorePrimary, ClusterMemoryStoreWorker } from '@express-rate-limit/cluster-memory-store';
 import helmet from 'helmet';
 import db from '../database/db.js';
 import { cleanIp } from '../utils/helpers.js';
@@ -38,9 +40,14 @@ const rateLimitConfig = {
   }
 };
 
-function buildSafeRateLimiter(config) {
+export function startClusterRateLimits() {
+  new ClusterMemoryStorePrimary().init();
+}
+
+function buildSafeRateLimiter(prefix, config) {
   return rateLimit({
     ...config,
+    store: cluster.isWorker ? new ClusterMemoryStoreWorker({ prefix }) : undefined,
     // Normalize IPs so IPv4-mapped IPv6 (e.g. ::ffff:1.2.3.4) cannot bypass limits.
     keyGenerator: (req) => ipKeyGenerator(cleanIp(req.ip) || req.ip || 'unknown'),
     validate: { trustProxy: false }
@@ -48,7 +55,7 @@ function buildSafeRateLimiter(config) {
 }
 
 // Rate limiting for authentication endpoints
-export const authLimiter = buildSafeRateLimiter({
+export const authLimiter = buildSafeRateLimiter('auth', {
   windowMs: rateLimitConfig.auth.windowMs,
   max: rateLimitConfig.auth.max,
   message: { error: 'Too many authentication attempts, please try again later' },
@@ -57,7 +64,7 @@ export const authLimiter = buildSafeRateLimiter({
 });
 
 // General API rate limiting
-export const apiLimiter = buildSafeRateLimiter({
+export const apiLimiter = buildSafeRateLimiter('api', {
   windowMs: rateLimitConfig.api.windowMs,
   max: rateLimitConfig.api.max,
   message: { error: 'Too many requests, please try again later' },
@@ -66,7 +73,7 @@ export const apiLimiter = buildSafeRateLimiter({
 });
 
 // Stricter rate limiting for client logs (DoS protection)
-export const clientLogLimiter = buildSafeRateLimiter({
+export const clientLogLimiter = buildSafeRateLimiter('client-logs', {
   windowMs: rateLimitConfig.clientLogs.windowMs,
   max: rateLimitConfig.clientLogs.max,
   message: { error: 'Too many log requests, please try again later' },
@@ -111,7 +118,7 @@ export const ipBlocker = async (req, res, next) => {
     const blocked = db.prepare('SELECT * FROM blocked_ips WHERE ip = ?').get(ip);
     if (blocked) {
       if (blocked.expires_at > now) {
-        console.warn(`⛔ IP Blocked: ${ip} (Reason: ${blocked.reason})`);
+        console.warn(`IP Blocked: ${ip} (Reason: ${blocked.reason})`);
         return res.status(403).json({ error: 'Access Denied', message: 'Your IP is blocked' });
       } else {
         // Expired, remove it

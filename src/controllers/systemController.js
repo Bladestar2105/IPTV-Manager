@@ -4,6 +4,7 @@ import { clearSettingsCache } from '../utils/helpers.js';
 import {
   createClientLog,
   getClientLogs,
+  searchClientLogs,
   deleteClientLogs,
   getSecurityLogs,
   deleteSecurityLogs,
@@ -32,6 +33,7 @@ import { exportData, updateGeoIpDatabase, importData } from './systemDataControl
 export {
   createClientLog,
   getClientLogs,
+  searchClientLogs,
   deleteClientLogs,
   getSecurityLogs,
   deleteSecurityLogs,

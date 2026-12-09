@@ -2,6 +2,7 @@ import { clearChannelsCache } from '../services/cacheService.js';
 import { invalidateUserTokens, invalidateUserCache } from '../services/authService.js';
 import streamManager from '../services/streamManager.js';
 import db from '../database/db.js';
+import { removeProviderGuide, withGuideWrite } from '../services/epgCleanupService.js';
 import { immediateTransaction } from '../database/sqliteWrites.js';
 import { encrypt, decrypt } from '../utils/crypto.js';
 import bcrypt from 'bcrypt';
@@ -560,9 +561,10 @@ export const deleteUser = async (req, res) => {
     if (!(await stopAccountRuntimes(`user:${id}`)).acknowledged) {
       throw Object.assign(new Error('A personal ChatGPT runtime of this account did not stop. The account was not deleted.'), {status: 409});
     }
-    const ownedProviderUrls = db.prepare('SELECT url FROM providers WHERE user_id = ?').all(id).map(p => p.url);
-
-    immediateTransaction(db, () => {
+    withGuideWrite(db => {
+      const providers = db.prepare('SELECT id, url FROM providers WHERE user_id = ?').all(id);
+      for (const provider of providers) removeProviderGuide(db, provider.id);
+      const ownedProviderUrls = providers.map(provider => provider.url);
       // 1. Delete owned providers and their dependencies (optimized bulk deletes)
       db.prepare('DELETE FROM user_channels WHERE provider_channel_id IN (SELECT id FROM provider_channels WHERE provider_id IN (SELECT id FROM providers WHERE user_id = ?))').run(id);
       db.prepare('DELETE FROM epg_channel_mappings WHERE provider_channel_id IN (SELECT id FROM provider_channels WHERE provider_id IN (SELECT id FROM providers WHERE user_id = ?))').run(id);
@@ -608,10 +610,10 @@ export const deleteUser = async (req, res) => {
       db.prepare('DELETE FROM shared_links WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM user_backups WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    })();
+    });
     deleted = true;
 
-    clearChannelsCache(id);
+    clearChannelsCache(undefined, { epg: true });
     // The deletion committed, so removing the credential and the runtime tree is
     // safe. Database triggers have already removed the account's AI records.
     try { purgeAiRuntimeIdentity(`user:${id}`); }

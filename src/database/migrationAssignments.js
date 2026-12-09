@@ -5,7 +5,7 @@ export function migrateUserChannelMappingId(db) {
     const columns = db.prepare('PRAGMA table_info(user_channels)').all().map(column => column.name);
     if (!columns.includes('mapping_id')) {
       db.exec('ALTER TABLE user_channels ADD COLUMN mapping_id INTEGER');
-      console.log('✅ DB Migration: mapping_id column added to user_channels');
+      console.log('DB Migration: mapping_id column added to user_channels');
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_user_channels_mapping ON user_channels(mapping_id)');
   } catch (e) {
@@ -22,7 +22,7 @@ export function migrateUserChannelAssignmentOrigin(db) {
         ADD COLUMN assignment_origin TEXT NOT NULL DEFAULT 'legacy'
           CHECK (assignment_origin IN ('legacy', 'manual', 'mapping', 'imported'))
       `);
-      console.log('✅ DB Migration: assignment_origin column added to user_channels');
+      console.log('DB Migration: assignment_origin column added to user_channels');
     }
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_user_channels_origin_mapping
@@ -44,7 +44,7 @@ export function migrateUserChannelMappingBackfillV1(db) {
       markerKey,
       JSON.stringify({ assigned: 0, ambiguous: 0, unmatched: 0, mode: 'marker-only' })
     );
-    console.info('✅ Mapping backfill V1 recorded without inferring assignment ownership');
+    console.info('Mapping backfill V1 recorded without inferring assignment ownership');
     return { assigned: 0, ambiguous: 0, unmatched: 0, skipped: false };
   });
 
@@ -66,7 +66,7 @@ export function migrateUserChannelAssignmentProvenanceV2(db) {
       markerKey,
       JSON.stringify({ repaired, mode: 'fail-safe-legacy' })
     );
-    console.info(`✅ Assignment provenance V2: ${repaired} uncertain row(s) reset to legacy`);
+    console.info(`Assignment provenance V2: ${repaired} uncertain row(s) reset to legacy`);
     return { repaired, skipped: false };
   });
 
@@ -153,7 +153,7 @@ export function migrateUserChannelDeduplicationV1(db) {
       markerKey,
       JSON.stringify({ merged: mergedCount })
     );
-    console.info(`✅ User channel deduplication: ${mergedCount} duplicate assignment(s) merged`);
+    console.info(`User channel deduplication: ${mergedCount} duplicate assignment(s) merged`);
     return { merged: mergedCount, skipped: false };
   });
 
@@ -241,7 +241,7 @@ export function migrateUserChannelAdminGrants(db) {
 
   try {
     const revoked = migrate();
-    console.info(`✅ DB Migration: user channel authorization ready; revoked ${revoked} unauthorized assignment(s)`);
+    console.info(`DB Migration: user channel authorization ready; revoked ${revoked} unauthorized assignment(s)`);
     return revoked;
   } catch (e) {
     console.error('User channel admin grants migration error:', e.message);
@@ -282,7 +282,7 @@ export function migrateUserNotes(db) {
 
     if (!columns.includes('notes')) {
       db.exec('ALTER TABLE users ADD COLUMN notes TEXT');
-      console.log('✅ DB Migration: notes column added to users');
+      console.log('DB Migration: notes column added to users');
     }
   } catch (e) {
     console.error('User notes migration error:', e);

@@ -8,7 +8,7 @@ import { getXtreamUser } from './authService.js';
 import { isIpAllowedForUser } from './geoIpService.js';
 import { getEpgLogo, resolveEpgLogoUrl } from './logoResolver.js';
 import { createUpstreamContext } from '../utils/clientCookies.js';
-import { directMetadataUrl } from '../utils/clientResourcePolicy.js';
+import { directMetadataUrl, sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import { normalizeInlineClearKey } from '../utils/clientClearKey.js';
 import { createClientPlaybackId, currentPlaybackCookieJar } from './clientPlaybackContextService.js';
 export { createClientPlaybackId } from './clientPlaybackContextService.js';
@@ -330,5 +330,5 @@ export function rewriteClientMetadata(req, user, value, key = '', options = {}) 
     return createClientResourceUrl(req, user, value.trim(), { ...options, allowDirectMetadata: true, kind: imageFields.test(key) ? 'image' : licenseFields.test(key) ? 'license' : 'resource' });
   }
   if (/^(?:javascript|file|ftp|rtsp|rtmp):/i.test(value.trim())) return '';
-  return value;
+  return sanitizeClientMetadataText(value);
 }

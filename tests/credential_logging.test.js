@@ -94,7 +94,7 @@ describe('credentials in log statements', () => {
   it('does not flag a redacted call or prose that merely mentions a url', () => {
     const clean = [
       'console.error(`EPG update failed: ${redactUrl(url)}`, sanitizeErrorMessage(e));',
-      "console.log('✅ DB Migration: backup_urls column created');",
+      "console.log('DB Migration: backup_urls column created');",
       'console.warn(`Failed to parse backup_urls (${label}):`, e.message);',
       'console.warn(`failed ${redactUrl(String(u))}`);',
       'console.log({ url: redactUrl(u) });',

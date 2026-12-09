@@ -1,3 +1,5 @@
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
+import { guideChannelFields, guideRequests } from '../services/epgSelection.js';
 import db from '../database/db.js';
 import { getEpgPrograms, getEpgProgramsForChannels } from '../services/epgService.js';
 import { formatStalkerDateTime } from '../utils/stalker.js';
@@ -20,8 +22,8 @@ function mapEpgProgram(channel, program, now) {
   return {
     id: archiveProgramId(channel.id, start, stop),
     ch_id: String(channel.id),
-    name: program.title || '',
-    descr: program.desc || '',
+    name: sanitizeClientMetadataText(program.title),
+    descr: sanitizeClientMetadataText(program.desc),
     time: formatStalkerDateTime(start * 1000),
     time_to: formatStalkerDateTime(stop * 1000),
     start_timestamp: start,
@@ -47,7 +49,7 @@ function detailedEpgProgram(channel, program, now) {
 function getAuthorizedEpgChannel(session, channelId) {
   if (!Number.isSafeInteger(channelId) || channelId <= 0) return null;
   return db.prepare(`
-    SELECT uc.id, pc.tv_archive, pc.tv_archive_duration,
+    SELECT uc.id, ${guideChannelFields},
            COALESCE(map.epg_channel_id, pc.epg_channel_id) AS epg_id
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -80,7 +82,7 @@ export function getSimpleEpg(session, params) {
 
   const now = Math.floor(Date.now() / 1000);
   const programs = getEpgProgramsForChannels(
-    new Set([channel.epg_id]),
+    guideRequests([channel]),
     range[0],
     range[1],
     MAX_EPG_PROGRAMS_PER_CHANNEL
@@ -102,8 +104,7 @@ export function getShortEpg(session, params) {
   if (!Number.isSafeInteger(channelId) || channelId <= 0) return { data: [] };
 
   const channel = db.prepare(`
-    SELECT uc.id, pc.epg_channel_id, pc.tv_archive, pc.tv_archive_duration,
-           map.epg_channel_id AS manual_epg_id
+    SELECT uc.id, pc.epg_channel_id, ${guideChannelFields}
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
     JOIN provider_channels pc ON pc.id = uc.provider_channel_id
@@ -115,7 +116,7 @@ export function getShortEpg(session, params) {
   if (!epgId) return { data: [] };
 
   const now = Math.floor(Date.now() / 1000);
-  return { data: [...getEpgPrograms(epgId, limit)].map(program => mapEpgProgram(channel, program, now)) };
+  return { data: [...getEpgPrograms(epgId, limit, { channel })].map(program => mapEpgProgram(channel, program, now)) };
 }
 
 export const EPG_BULK_CAPABILITY = Object.freeze({ version: 1, max_channels: 100, max_window_hours: 48 });
@@ -135,7 +136,7 @@ function getScopedEpgInfo(session, params) {
     return { error: 'invalid_epg_request' };
   }
   const channels = db.prepare(`
-    SELECT uc.id, pc.tv_archive, pc.tv_archive_duration,
+    SELECT uc.id, ${guideChannelFields},
            COALESCE(map.epg_channel_id, pc.epg_channel_id) AS epg_id
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -147,7 +148,7 @@ function getScopedEpgInfo(session, params) {
   `).all(session.user_id, ...ids);
   // One extra row detects truncation without falsely rejecting an exactly full result.
   const programsById = getEpgProgramsForChannels(
-    new Set(channels.map(channel => channel.epg_id).filter(Boolean)), start, end,
+    guideRequests(channels, true), start, end,
     MAX_EPG_PROGRAMS_PER_CHANNEL + 1, MAX_EPG_PROGRAMS_PER_RESPONSE + 1
   );
   const data = {};
@@ -156,7 +157,7 @@ function getScopedEpgInfo(session, params) {
     > MAX_EPG_PROGRAMS_PER_RESPONSE;
   const now = Math.floor(Date.now() / 1000);
   for (const channel of channels) {
-    const available = programsById.get(channel.epg_id) || [];
+    const available = programsById.get(channel.id) || [];
     const rows = available.slice(0, Math.min(MAX_EPG_PROGRAMS_PER_CHANNEL, MAX_EPG_PROGRAMS_PER_RESPONSE - total));
     if (rows.length < available.length) truncated = true;
     data[String(channel.id)] = rows.map(program => mapEpgProgram(channel, program, now));
@@ -175,7 +176,7 @@ export function getEpgInfo(session, params) {
     : MAX_EPG_PERIOD_HOURS;
   const now = Math.floor(Date.now() / 1000);
   const channels = db.prepare(`
-    SELECT uc.id, pc.tv_archive, pc.tv_archive_duration,
+    SELECT uc.id, ${guideChannelFields},
            COALESCE(map.epg_channel_id, pc.epg_channel_id) AS epg_id
     FROM authorized_user_channels uc
     JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -192,16 +193,12 @@ export function getEpgInfo(session, params) {
   const start = now - maxArchiveDays * 86400;
   const end = now + period * 3600;
   const data = Object.fromEntries(channels.map(channel => [String(channel.id), []]));
-  const epgIds = new Set(channels
-    .map(channel => channel.epg_id)
-    .filter(Boolean)
-    .sort());
   const programsPerChannel = Math.min(
     MAX_EPG_PROGRAMS_PER_CHANNEL,
     Math.max(1, Math.ceil((period + maxArchiveDays * 24) * EPG_PROGRAMS_PER_HOUR))
   );
   const programsByEpgId = getEpgProgramsForChannels(
-    epgIds,
+    guideRequests(channels, true),
     start,
     end,
     programsPerChannel,
@@ -212,7 +209,7 @@ export function getEpgInfo(session, params) {
 
   for (const channel of channels) {
     if (!channel.epg_id || totalPrograms >= MAX_EPG_PROGRAMS_PER_RESPONSE) continue;
-    const available = programsByEpgId.get(channel.epg_id) || [];
+    const available = programsByEpgId.get(channel.id) || [];
     const programs = available.slice(0, Math.min(
       programsPerChannel,
       MAX_EPG_PROGRAMS_PER_RESPONSE - totalPrograms

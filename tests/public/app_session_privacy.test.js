@@ -21,21 +21,42 @@ function browser(fetch = vi.fn()) {
     document: { getElementById: get, createElement: () => element(), querySelectorAll: selector => selector.includes('input') ? passwords : [] },
     window: { location: { href: 'http://manager.test/', origin: 'http://manager.test' } }, URL, bootstrap: { Modal: { getInstance: () => null } },
     stopMaintenancePolling() {}, updateChannelProviderSelect() {}, setEpgMappingJobProgress() {}, formatDuration: () => '0',
-    setInterval, clearInterval, t: key => key, console: { error() {} }, setLoadingState() {},
+    setInterval, clearInterval, clearTimeout, t: key => key, console: { error() {} }, setLoadingState() {},
+    clientLogPage: 0, clientLogSnapshot: undefined, clientLogTimer: null, clientLogRequest: null, loadClientLogs() {},
     updateStatsCounters: vi.fn(), setToken: vi.fn(), hideLoginModal() {}, applyPermissions() {}, alert() {},
     categorySortable: null, channelSortable: null, statsInterval: null, globalStatsInterval: null,
     globalSelectedChannels: new Set([1]), editingShareToken: 'private', currentSyncConfig: {}, availableEpgSources: [],
     selectedUserId: 1, selectedUser: { id: 1 }, selectedCategoryId: 1,
     removeToken: vi.fn(), showLoginModal: vi.fn(), refreshCurrentUserPermissions: vi.fn()
   });
-  vm.runInContext(functions('escapeHtml', 'getProxiedUrl', 'isAuthenticationFailure', 'fetchJSON', 'switchView', 'clearAdminSensitiveState', 'clearSessionSensitiveState', 'loadSecurity', 'loadSharesList', 'loadStatistics', 'loadEpgSources', 'handleExport', 'handleLogin', 'loadProviders', 'renderEpgMappingChannels', 'loadEpgSuggestions', 'filterEpgSelectionList'), context);
+  vm.runInContext(functions('cancelClientLogSearch', 'resetClientLogs', 'escapeHtml', 'getProxiedUrl', 'isAuthenticationFailure', 'fetchJSON', 'switchView', 'clearAdminSensitiveState', 'clearSessionSensitiveState', 'loadSecurity', 'loadSharesList', 'loadStatistics', 'loadEpgSources', 'handleExport', 'handleLogin', 'loadProviders', 'renderEpgMappingChannels', 'loadEpgSuggestions', 'filterEpgSelectionList'), context);
   return { context, get, passwords };
 }
 
+test('client diagnostics omit private dashboard query strings and fragments', async () => {
+  const { context } = browser();
+  context.window.location.href = 'https://manager.test/ui/?token=private#private';
+  context.localStorage = { getItem: () => null };
+  context.navigator = { userAgent: 'test' };
+  vm.runInContext(functions('logToBackend'), context);
+  await context.logToBackend('error', 'offline ' + context.window.location.href, 'trace at https://manager.test/ui/?token=private:1');
+  expect(JSON.parse(context.fetch.mock.calls[0][1].body).message).toBe('offline https://manager.test/ui/');
+  expect(JSON.parse(context.fetch.mock.calls[0][1].body).stack).toBe('trace at https://manager.test/ui/:1\nLocation: https://manager.test/ui/');
+});
+
 test('session cleanup hides privileged views and clears settings, private rows and password fields', () => {
   const { context, get, passwords } = browser();
+  context.clientLogRequest = new AbortController();
+  context.clientLogPage = 2;
+  context.clientLogSnapshot = 123;
+  get('client-log-filters').reset = vi.fn();
   get('view-security').classList.remove('d-none');
   context.clearSessionSensitiveState();
+  expect(context.clientLogRequest.signal.aborted).toBe(true);
+  expect(context.clientLogPage).toBe(0);
+  expect(context.clientLogSnapshot).toBeUndefined();
+  expect(get('client-log-filters').reset).toHaveBeenCalled();
+  expect(get('client-log-pagination').hidden).toBe(true);
   expect(get('view-security').classList.contains('d-none')).toBe(true);
   expect(get('view-dashboard').classList.contains('d-none')).toBe(false);
   for (const id of ['security-logs-tbody', 'client-logs-tbody', 'active-streams-tbody', 'epg-sources-list', 'shares-list-tbody', 'stalker-device-list', 'export-user-select', 'copy-user-select', 'editing-share-name-display']) expect(get(id).innerHTML, id).toBe('');

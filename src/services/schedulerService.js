@@ -53,7 +53,7 @@ export function startSyncScheduler() {
       // row, so without this the provider looks healthy while never syncing.
       if (deferred > 0 && Date.now() - lastBacklogLogAt >= BACKLOG_LOG_INTERVAL_MS) {
         lastBacklogLogAt = Date.now();
-        console.warn(`⏳ ${deferred} due provider sync(s) waiting: ${MAX_CONCURRENT_SYNCS} run at a time` +
+        console.warn(`${deferred} due provider sync(s) waiting: ${MAX_CONCURRENT_SYNCS} run at a time` +
           ' (SYNC_MAX_CONCURRENT). Raise it, or lengthen the sync interval, if the backlog does not drain.');
       }
     } catch (e) {
@@ -61,7 +61,7 @@ export function startSyncScheduler() {
     }
   }, 60000);
 
-  console.info('📅 Sync Scheduler started');
+  console.info('Sync Scheduler started');
 }
 
 export function startEpgScheduler() {
@@ -114,7 +114,7 @@ export function startEpgScheduler() {
           if (runningEpgUpdates.has(updateKey)) continue;
           runningEpgUpdates.add(updateKey);
           try {
-            console.debug(`🔄 Starting scheduled EPG update for provider ${provider.name}`);
+            console.debug(`Starting scheduled EPG update for provider ${provider.name}`);
 
             if (provider.epg_url && provider.epg_url.trim() !== '') {
               if (!(await isSafeUrl(provider.epg_url))) {
@@ -137,7 +137,7 @@ export function startEpgScheduler() {
       }
     } catch (e) { console.error('EPG Scheduler (Provider) error:', e); }
   }, 60000);
-  console.info('📅 EPG Scheduler started');
+  console.info('EPG Scheduler started');
 }
 
 const CLEANUP_INTERVAL_MS = 3600000;
@@ -173,7 +173,7 @@ export function startCleanupScheduler() {
   const first = setTimeout(run, CLEANUP_FIRST_RUN_MS);
   first.unref?.();
   setInterval(run, CLEANUP_INTERVAL_MS);
-  console.info('🧹 Cleanup Scheduler started');
+  console.info('Cleanup Scheduler started');
 }
 
 export function startGeoIpUpdater() {
@@ -182,7 +182,7 @@ export function startGeoIpUpdater() {
   // Update GeoIP database on startup, and then every week
   const updateGeoIp = async () => {
     if (updateInProgress) {
-      console.info('🌍 GeoIP Auto-Update: Update already running. Skipping.');
+      console.info('GeoIP Auto-Update: Update already running. Skipping.');
       return;
     }
 
@@ -192,25 +192,25 @@ export function startGeoIpUpdater() {
       const licenseKey = licenseKeyRow ? licenseKeyRow.value : process.env.MAXMIND_LICENSE_KEY;
 
       if (!licenseKey) {
-         console.info('🌍 GeoIP Auto-Update: No MaxMind License Key found in settings or environment. Skipping update.');
+         console.info('GeoIP Auto-Update: No MaxMind License Key found in settings or environment. Skipping update.');
          return;
       }
 
-      console.info('🌍 GeoIP Auto-Update: Checking for updates...');
+      console.info('GeoIP Auto-Update: Checking for updates...');
 
       const result = await updateGeoIpDatabaseIfNeeded(licenseKey);
       if (result.status === 'up_to_date') {
-        console.info('🌍 GeoIP Auto-Update: Database already up to date.');
+        console.info('GeoIP Auto-Update: Database already up to date.');
         return;
       }
 
-      console.info('🌍 GeoIP Auto-Update: Completed successfully and reloaded in-memory cache.');
+      console.info('GeoIP Auto-Update: Completed successfully and reloaded in-memory cache.');
       const now = Math.floor(Date.now() / 1000);
       db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(
         '127.0.0.1', 'GeoIP Auto-Update', 'Database updated successfully', now
       );
     } catch (e) {
-      console.error('🌍 GeoIP Auto-Update error:', e.message);
+      console.error('GeoIP Auto-Update error:', e.message);
     } finally {
       updateInProgress = false;
     }
@@ -223,5 +223,5 @@ export function startGeoIpUpdater() {
   setInterval(() => {
     updateGeoIp();
   }, 7 * 24 * 3600 * 1000);
-  console.info('🌍 GeoIP Updater started');
+  console.info('GeoIP Updater started');
 }

@@ -64,6 +64,11 @@ vi.mock('../../src/services/syncService.js', () => ({
   })
 }));
 
+vi.mock('../../src/services/epgCleanupService.js', () => ({
+  withGuideWrite: operation => operation(mocks.db),
+  removeProviderGuide: vi.fn()
+}));
+
 vi.mock('../../src/services/epgService.js', () => ({
   updateProviderEpg: vi.fn()
 }));

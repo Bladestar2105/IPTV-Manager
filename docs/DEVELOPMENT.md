@@ -111,11 +111,33 @@ dependency and `geoip-lite` requires Node.js 24+, so reinstall dependencies with
 the active Node ABI. The Docker image and release workflow build against Node.js
 24 with `npm ci`.
 
-For bare-metal major Node upgrades, update `/opt/iptv-manager/scripts/update.sh`
-from `main` before running it so the updater can install the required runtime
-before `npm install`.
+For bare-metal runtime upgrades, follow the
+[update procedure](../README.md#automated-updates). Run the refreshed updater
+from a temporary file so the installed Git checkout stays clean.
 
 ## Maintainer Documentation
+
+### EPG identity refresh regressions
+
+EPG source downloads update `epg.db`; they do not overwrite mappings in
+`db.sqlite`. Promotion keeps referenced legacy XMLTV IDs usable across unique
+case/name identity changes by copying incoming metadata and programmes under the
+selected ID in the same EPG transaction. Candidates come only from the original
+incoming catalog, before generated aliases and retained provider API history are
+added. Only currently referenced IDs are copied, and an ID already served by
+another source is left there. This can duplicate programme rows for legacy IDs;
+repeated downloads must not accumulate additional aliases or multiply rows.
+
+Automatic mapping performs conservative repairs of missing selected IDs within
+the requested authorized scope. Fuzzy matching remains for unmapped channels.
+Existing valid IDs and differing manual choices are preserved. Tests cover case
+collisions, programme-empty placeholders, authorization changes, manual edits
+during a worker run, consecutive ID rotations, provider archive retention and
+failed/superseded promotion:
+
+```bash
+npm exec vitest run tests/channel_matcher_id_identity.test.js tests/epg_mapping_repair.test.js tests/epg_import_identity.test.js tests/controllers/epg_mapping_category.test.js tests/controllers/epg_mapping_race.test.js tests/epg/provider_xmltv_archive_retention.test.js
+```
 
 ### Releases and GHCR retention
 
@@ -137,6 +159,25 @@ from `latest`, which continues to track `main`. The manifest format is preserved
 with Docker's documented
 [`imagetools create --prefer-index=false`](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
 option.
+
+Alias publication requires the triggering stable release to be present in the
+published release inventory. The helper retries inventory retrieval five times,
+10 seconds apart, then fails without changing the alias if it cannot validate
+that release. Logs include the stable release tags, publication dates and final
+selection. Before publishing, it resolves the selected Git tag to a commit and
+checks the versioned image's OCI revision label. It copies the verified manifest
+by digest and verifies that both the source tag and `Stable-Latest` still resolve
+to that digest afterward. A failed verification requires investigation before a
+retry; external registry writers must be paused during publication.
+
+To repair the alias for an already published release, run **Docker & Release**
+manually on `main` and provide its exact stable tag in `stable_tag`. This uses the
+current helper from `main`, requires that release to be published and final, and
+still selects the latest stable by publication time. It only updates
+`Stable-Latest`: it does not rebuild images, recreate releases, change versioned
+image tags, or run retention. The normal validation, build and release jobs are
+skipped for this manual operation. Check the logged selected tag, commit and
+verified digest before treating the repair as successful.
 
 Use the manual **Container release retention** workflow with `mode: dry-run`
 first. Download its `container-retention-plan` artifact and inspect the published
@@ -183,7 +224,7 @@ transaction across tag creation and version deletion. A failure can leave a
 partially applied cleanup; rerun a dry-run before retrying.
 
 Run the planner's fixtures with
-`npm exec vitest run tests/container_release_retention.test.js`.
+`npm exec vitest run tests/container_release_retention.test.js tests/stable_alias_publication.test.js`.
 
 - API route inventory: `docs/API_REFERENCE.md`.
 - Runtime environment and Docker configuration: `docs/CONFIGURATION.md`.
@@ -256,11 +297,34 @@ points. Callers must consume or `discardBody` every response they abandon.
 
 ## Browser Player Audio Fix
 
-The Web Player can retry a stream with `transcode=true` when browser playback
-hits unsupported TV audio codecs such as AC-3, E-AC-3, DTS, or MP2/MPEG Layer 2.
-Manual audio fix remains a global user preference in `transcode_enabled`.
-Automatic codec fallback is scoped per stream in `player_auto_transcode_streams`
-so one incompatible channel does not force all later streams through FFmpeg.
+The Web Player can request stereo AAC-LC at 48 kHz with `transcode=true&audio_stereo=true`.
+FFmpeg copies the video. The browser still needs to support its codec. Live and
+catch-up conversion require a transport stream from the provider. DASH, DRM and
+Cast keep their original playback paths and disable the switch.
+
+Some demuxers drop E-AC-3 without reporting an error. On live video, the player
+also checks for five seconds of actual playback without decoded audio where
+the browser exposes a byte counter or explicitly reports no audio track.
+Muted playback, zero volume and missing browser diagnostics do not trigger this
+check. A genuinely video-only channel can cause one unnecessary conversion.
+If automatic conversion fails, the player drops its preference and retries the
+original once. For movies and episodes this additional check requires a suspect
+codec in the track probe and runs only in the first ten seconds. Changing playback
+paths restarts the stream and can lose the current position. This check cannot
+detect silence encoded in a working audio track.
+
+Manual audio fix remains a global browser preference in `transcode_enabled`.
+Turning it off restores the default audio track and blocks automatic retries for that playback. Automatic preferences
+are saved only after the browser reports decoded audio bytes. The cache
+`player_auto_transcode_streams` retains at most 100 numeric route IDs for seven
+days. Opening the player discards old path keys that could contain credentials.
+On browsers without a decoded byte counter a successful retry may be needed
+again next time.
+
+Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium and an
+FFmpeg build with libx264, AAC, AC-3 and E-AC-3 encoders. It uses generated
+media and an isolated local Manager. It checks decoded audio in the browser,
+without requiring speakers or a provider account.
 
 For VOD movie and series playback the Web Player can request server-side track
 metadata with `tracks=true`. Selecting a server-side subtitle track adds an
@@ -500,6 +564,21 @@ recorded but is not destructive; cleanup requires a second consecutive empty
 snapshot. Non-empty snapshots reset the counter, and failed or invalid fetches
 leave it unchanged. Provider deletion removes the state through its foreign-key
 cascade.
+
+## Guide identity and archive upgrades
+
+Use the original XML ID for database joins and artwork authorization. Apply
+`publicEpgId` once when serializing client identifiers, including schedule
+keys. A URL-shaped identifier gets a stable HMAC tied to the installation.
+The same input must match across playlists, XMLTV and player JSON.
+
+The guide database stores new per-channel catch-up results separately in
+`epg_archive_programs`. The idempotent upgrade marks existing programme rows
+as unverified because older versions combined XMLTV and archive data.
+New XMLTV imports identify verified rows. Guide deletion uses a private
+SQLite connection with the guide database attached, so a failed statement
+rolls back both changes. With WAL, a machine crash during commit can still
+leave the two files out of sync.
 
 ## Series Episode Cache Identity
 

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import request from 'supertest';
+import { suiteClient } from '../fixtures/suiteClient.js';
 
 vi.mock('../../src/services/streamManager.js', () => ({ default: { getUserConnectionCount: vi.fn(async () => 0) } }));
 vi.mock('../../src/utils/network.js', async original => ({ ...(await original()), fetchSafe: vi.fn() }));
@@ -18,6 +18,7 @@ const { encrypt } = await import('../../src/utils/crypto.js');
 const { fetchSafe } = await import('../../src/utils/network.js');
 const { authCache, getXtreamUser } = await import('../../src/services/authService.js');
 const app = express();
+const client = suiteClient(app);
 app.set('trust proxy', true);
 app.get('/player_api.php', playerApi);
 app.get('/api/player/channels.json', playerChannelsJson);
@@ -26,7 +27,7 @@ app.get(['/live/:username/:password/:id', '/movie/:username/:password/:id', '/se
   res.status(user ? 200 : 401).json({ user_id: user?.id });
 });
 const credentials = { username: 'contract-user', password: 'contract-password' };
-const get = query => request(app).get('/player_api.php').query({ ...credentials, ...query });
+const get = query => client.get('/player_api.php').query({ ...credentials, ...query });
 
 describe('Xtream player contract with real catalog assignments', () => {
   let userId;
@@ -99,7 +100,7 @@ describe('Xtream player contract with real catalog assignments', () => {
     expect((await get({ action: 'get_series' })).body[0].last_modified).toBe(first);
   });
   it.each(['live', 'movie'])('builds only the requested %s catalog without expanding series', async type => {
-    const response = await request(app).get('/api/player/channels.json').query({ ...credentials, type, series: 'summary' });
+    const response = await client.get('/api/player/channels.json').query({ ...credentials, type, series: 'summary' });
     expect(response.status).toBe(200);
     expect(response.body).toHaveLength(1);
     expect(response.body[0].type).toBe(type);
@@ -107,14 +108,14 @@ describe('Xtream player contract with real catalog assignments', () => {
   });
 
   it('returns one local series folder and defers episode aliases until details are opened', async () => {
-    const response = await request(app).get('/api/player/channels.json').query({ ...credentials, type: 'series', series: 'summary' });
+    const response = await client.get('/api/player/channels.json').query({ ...credentials, type: 'series', series: 'summary' });
     expect(response.body).toHaveLength(1);
     expect(response.body[0]).toMatchObject({ type: 'series', series_id: assignments.series.id, name: 'series', url: '' });
     expect(db.prepare('SELECT COUNT(*) AS count FROM series_episode_aliases').get().count).toBe(0);
   });
 
   it('retains expanded companion defaults and isolates catalog cache modes', async () => {
-    const getCatalog = query => request(app).get('/api/player/channels.json').query({ ...credentials, ...query });
+    const getCatalog = query => client.get('/api/player/channels.json').query({ ...credentials, ...query });
     const expanded = (await getCatalog({})).body;
     expect(expanded).toHaveLength(4);
     expect(expanded.filter(row => row.type === 'series')).toHaveLength(2);
@@ -125,15 +126,33 @@ describe('Xtream player contract with real catalog assignments', () => {
     expect((await getCatalog({})).body).toHaveLength(4);
   });
 
+  it('hides provider links in list prose while preserving public metadata and Manager icons', async () => {
+    const text = 'Info https://panel.test/a?token=private https://www.imdb.com/title/tt123/';
+    const expected = 'Info [redacted] https://www.imdb.com/title/tt123/';
+    db.prepare('UPDATE provider_channels SET name=?,plot=?,"cast"=?,director=?,genre=?').run(...Array(5).fill(text));
+    try {
+      for (const action of ['get_live_streams', 'get_vod_streams', 'get_series']) {
+        const [row] = (await get({ action })).body;
+        expect(row.name).toBe(expected);
+        expect(row.cover || row.stream_icon).toMatch(/^http/);
+        if (action === 'get_series') expect(row).toMatchObject({
+          plot: expected, cast: expected, director: expected, genre: expected
+        });
+      }
+    } finally {
+      db.exec('UPDATE provider_channels SET name=stream_type,plot=NULL,"cast"=NULL,director=NULL,genre=NULL');
+    }
+  });
+
   it('returns playable live, movie, DASH and expanded episode URLs for credential login', async () => {
     for (const extension of ['video/mp4', 'application/dash+xml']) {
       db.prepare('UPDATE provider_channels SET mime_type=? WHERE id=?').run(extension, assignments.live.channelId);
       channelsJsonCache.clear();
-      const response = await request(app).get('/api/player/channels.json').query(credentials);
+      const response = await client.get('/api/player/channels.json').query(credentials);
       expect(response.body).toHaveLength(4);
       for (const channel of response.body) {
         const url = new URL(channel.url);
-        expect((await request(app).get(url.pathname + url.search)).body.user_id).toBe(userId);
+        expect((await client.get(url.pathname + url.search)).body.user_id).toBe(userId);
       }
     }
   });
@@ -144,16 +163,16 @@ describe('Xtream player contract with real catalog assignments', () => {
     db.prepare('INSERT INTO temporary_tokens(token,user_id,expires_at) VALUES(?,?,?)').run('catalog-auth-token', userId, Math.floor(Date.now() / 1000) + 300);
     try {
       const query = { type: 'movie' };
-      const getCatalog = auth => request(app).get('/api/player/channels.json').set('Host', 'manager.test').query({ ...auth, ...query });
+      const getCatalog = auth => client.get('/api/player/channels.json').set('Host', 'manager.test').query({ ...auth, ...query });
       const credentialCatalog = await getCatalog(special);
       const credentialUrl = new URL(credentialCatalog.body[0].url);
       expect(credentialUrl.pathname).toContain(`/${encodeURIComponent(special.username)}/${encodeURIComponent(special.password)}/`);
-      expect((await request(app).get(credentialUrl.pathname)).body.user_id).toBe(userId);
+      expect((await client.get(credentialUrl.pathname)).body.user_id).toBe(userId);
       const tokenCatalog = await getCatalog({ token: 'catalog-auth-token' });
       const tokenUrl = new URL(tokenCatalog.body[0].url);
       expect(tokenUrl.pathname).toContain('/token/auth/');
       expect(tokenUrl.searchParams.get('token')).toBe('catalog-auth-token');
-      expect((await request(app).get(tokenUrl.pathname + tokenUrl.search)).body.user_id).toBe(userId);
+      expect((await client.get(tokenUrl.pathname + tokenUrl.search)).body.user_id).toBe(userId);
       expect((await getCatalog(special)).body[0].url).toBe(credentialUrl.href);
     } finally {
       db.prepare('UPDATE users SET username=?,password=? WHERE id=?').run(credentials.username, encrypt(credentials.password), userId);
@@ -164,14 +183,14 @@ describe('Xtream player contract with real catalog assignments', () => {
 
   it('retains current share scope in typed summaries and rejects invalid catalog selectors', async () => {
     db.prepare('INSERT INTO shared_links(token,user_id,channels) VALUES(?,?,?)').run('summary-share', userId, JSON.stringify([assignments.live.id]));
-    const response = await request(app).get('/api/player/channels.json').query({ token: 'summary-share', type: 'series', series: 'summary' });
+    const response = await client.get('/api/player/channels.json').query({ token: 'summary-share', type: 'series', series: 'summary' });
     expect(response.body).toEqual([]);
-    expect((await request(app).get('/api/player/channels.json').query({ ...credentials, type: 'invalid' })).status).toBe(400);
+    expect((await client.get('/api/player/channels.json').query({ ...credentials, type: 'invalid' })).status).toBe(400);
   });
 
   it.each([null, ''])('includes legacy channels with type %s in the live catalog', async type => {
     db.prepare('UPDATE provider_channels SET stream_type=? WHERE id=?').run(type, assignments.live.channelId);
-    const response = await request(app).get('/api/player/channels.json').query({ ...credentials, type: 'live' });
+    const response = await client.get('/api/player/channels.json').query({ ...credentials, type: 'live' });
     expect(response.body).toHaveLength(1);
     expect(response.body[0].type).toBe('live');
   });

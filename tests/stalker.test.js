@@ -3,6 +3,8 @@ import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import * as network from '../src/utils/network.js';
 import app from '../src/app.js';
 import db, { initDb } from '../src/database/db.js';
 import epgDb, { initEpgDb } from '../src/database/epgDb.js';
@@ -141,7 +143,7 @@ describe('Stalker/MAG portal flow', () => {
       INSERT INTO user_categories (user_id, name, type, sort_order)
       VALUES (?, 'Radio', 'radio', 6)
     `).run(userId).lastInsertRowid);
-    epgSourceId = 9_000_000 + userId;
+    epgSourceId = db.prepare("INSERT INTO epg_sources (name,url) VALUES ('Stalker fixture', ?)").run(`https://guide-${stamp}.test`).lastInsertRowid;
 
     const insertProviderChannel = db.prepare(`
       INSERT INTO provider_channels (
@@ -247,7 +249,7 @@ describe('Stalker/MAG portal flow', () => {
     db.transaction(() => {
       const movieProviderChannelId = Number(insertContent.run(
         providerId, 50_001, 'Fixture Movie', 'movie', 0, 'mkv',
-        '/movie.jpg', 'Movie plot', 'Actor One', 'Director One', 'Drama', '2026-01-02', '8.1'
+        '/movie.jpg', 'Movie plot https://panel.test/private', 'Actor One', 'Director One', 'Drama', '2026-01-02', '8.1'
       ).lastInsertRowid);
       movieChannelId = Number(insertUserChannel.run(
         movieCategoryId, movieProviderChannelId, 0, 0
@@ -263,7 +265,7 @@ describe('Stalker/MAG portal flow', () => {
 
       const seriesProviderChannelId = Number(insertContent.run(
         providerId, 60_001, 'Fixture Series', 'series', 0, 'mp4',
-        '/series.jpg', 'Series plot', 'Actor Two', 'Director Two', 'Mystery', '2025-03-04', '7.9'
+        '/series.jpg', 'Series plot //cdn.test/private', 'Actor Two', 'Director Two', 'Mystery', '2025-03-04', '7.9'
       ).lastInsertRowid);
       seriesChannelId = Number(insertUserChannel.run(
         seriesCategoryId, seriesProviderChannelId, 0, 0
@@ -323,7 +325,7 @@ describe('Stalker/MAG portal flow', () => {
       insertProgram.run(epgIds[0], epgSourceId, now + 1800, now + 3600, 'Next Show', 'Next description');
       insertProgram.run(epgIds[0], epgSourceId, now + 167 * 3600, now + 167 * 3600 + 1800, 'Within Clamp', '');
       insertProgram.run(epgIds[0], epgSourceId, now + 169 * 3600, now + 169 * 3600 + 1800, 'Beyond Clamp', '');
-      insertProgram.run(epgIds[1], epgSourceId, now - 30, now + 1200, 'Second Channel', 'Second description');
+      insertProgram.run(epgIds[1], epgSourceId, now - 30, now + 1200, 'Second Channel', 'Second description https://panel.test/private');
     })();
   });
 
@@ -343,6 +345,7 @@ describe('Stalker/MAG portal flow', () => {
     }
     tokenCache.clear();
     if (epgSourceId) {
+      db.prepare("DELETE FROM epg_sources WHERE id = ?").run(epgSourceId);
       epgDb.prepare(`DELETE FROM epg_programs WHERE source_type = 'custom' AND source_id = ?`).run(epgSourceId);
       epgDb.prepare(`DELETE FROM epg_channels WHERE source_type = 'custom' AND source_id = ?`).run(epgSourceId);
     }
@@ -644,7 +647,7 @@ describe('Stalker/MAG portal flow', () => {
     expect(bulk.body.js.data[String(authorizedChannelIds[1])][0]).toMatchObject({
       ch_id: String(authorizedChannelIds[1]),
       name: 'Second Channel',
-      descr: 'Second description',
+      descr: 'Second description [redacted]',
       duration: 1230
     });
     expect(bulk.body.js.data).not.toHaveProperty(String(hiddenChannelIds[0]));
@@ -833,7 +836,7 @@ describe('Stalker/MAG portal flow', () => {
       INSERT INTO user_categories (user_id, name, type, sort_order)
       VALUES (?, 'EPG benchmark', 'live', 0)
     `).run(benchmarkUserId).lastInsertRowid);
-    const benchmarkSourceId = 7_000_000 + benchmarkUserId;
+    const benchmarkSourceId = db.prepare("INSERT INTO epg_sources (name,url) VALUES ('Benchmark fixture', ?)").run(`https://benchmark-${stamp}.test`).lastInsertRowid;
 
     const clearChannels = () => {
       db.prepare('DELETE FROM user_channels WHERE user_category_id = ?').run(benchmarkCategoryId);
@@ -994,6 +997,7 @@ describe('Stalker/MAG portal flow', () => {
       ]));
     } finally {
       clearChannels();
+      db.prepare('DELETE FROM epg_sources WHERE id = ?').run(benchmarkSourceId);
       db.prepare('DELETE FROM stalker_sessions WHERE user_id = ?').run(benchmarkUserId);
       db.prepare('DELETE FROM stalker_devices WHERE user_id = ?').run(benchmarkUserId);
       db.prepare('DELETE FROM user_categories WHERE id = ?').run(benchmarkCategoryId);
@@ -1034,6 +1038,7 @@ describe('Stalker/MAG portal flow', () => {
     expect(vod.body.js.data[0]).toMatchObject({
       id: String(movieChannelId),
       name: 'Fixture Movie',
+      description: 'Movie plot [redacted]',
       category_id: String(movieCategoryId),
       has_files: 1,
       is_series: 0
@@ -1075,6 +1080,7 @@ describe('Stalker/MAG portal flow', () => {
     expect(series.body.js.data[0]).toMatchObject({
       id: String(seriesChannelId),
       name: 'Fixture Series',
+      description: 'Series plot [redacted]',
       has_files: 0,
       is_series: 1
     });
@@ -1090,6 +1096,7 @@ describe('Stalker/MAG portal flow', () => {
     expect(seasons.body.js).toHaveLength(2);
     expect(seasons.body.js[0]).toMatchObject({
       name: 'Season 1',
+      description: 'Series plot [redacted]',
       series: ['1', '2']
     });
 
@@ -1238,6 +1245,44 @@ describe('Stalker/MAG portal flow', () => {
       .send({ enabled: false })
       .expect(200);
     expect((await requestEpoch(archivedProgramStart, 60)).status).toBe(401);
+  });
+
+  it('validates the exact mapped programme even behind ten overlapping guide rows', async () => {
+    await registerDevice();
+    const token = await handshake();
+    const channelId = authorizedChannelIds[0];
+    const { provider_channel_id } = db.prepare('SELECT provider_channel_id FROM user_channels WHERE id = ?').get(channelId);
+    const start = archivedProgramStart - 7200;
+    const stop = start + 3601;
+    const insert = epgDb.prepare(`INSERT INTO epg_programs (channel_id, source_type, source_id, start, stop, title)
+      VALUES (?, 'custom', ?, ?, ?, 'Mapped replay')`);
+    const replay = (epoch, minutes) => request(server)
+      .get(`/timeshift/token/auth/${minutes}/epoch-${epoch}/${channelId}.m3u8`).query({ token });
+    const upstream = vi.spyOn(network, 'fetchSafe').mockImplementation(async url => ({
+      url, ok: true, status: 200, headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+      body: Readable.from([Buffer.from('#EXTM3U\n#EXT-X-ENDLIST\n')])
+    }));
+    try {
+      db.prepare("UPDATE providers SET timeshift_timezone = 'Asia/Kathmandu' WHERE id = ?").run(providerId);
+      db.prepare('INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (?, ?)').run(provider_channel_id, epgIds[1]);
+      for (let i = 0; i <= 10; i++) insert.run(epgIds[1], epgSourceId, start - i * 60, stop);
+      expect((await replay(archivedProgramStart, 60)).status).toBe(404);
+      expect((await replay(start, 60)).status).toBe(404);
+      expect(upstream).not.toHaveBeenCalled();
+      expect((await replay(start, 61)).status).toBe(200);
+      const localTime = new Date((start + 345 * 60) * 1000).toISOString().slice(0, 16).replace(':', '-').replace('T', ':');
+      expect(new URL(upstream.mock.calls[0][0]).pathname).toContain(`/61/${localTime}/1.m3u8`);
+      const link = await request(server).get('/server/load.php').query({
+        type: 'tv_archive', action: 'create_link', token,
+        cmd: `auto /media/stalker_archive_${channelId}_${start}_${stop}.mpg`,
+      });
+      expect(link.body.js.cmd).toContain(`/timeshift/token/auth/61/epoch-${start}/`);
+    } finally {
+      upstream.mockRestore();
+      db.prepare('UPDATE providers SET timeshift_timezone = NULL WHERE id = ?').run(providerId);
+      db.prepare('DELETE FROM epg_channel_mappings WHERE provider_channel_id = ?').run(provider_channel_id);
+      epgDb.prepare("DELETE FROM epg_programs WHERE channel_id = ? AND title = 'Mapped replay'").run(epgIds[1]);
+    }
   });
 
   it('offers the full thirty-day provider archive in EPG, links and epoch playback', async () => {

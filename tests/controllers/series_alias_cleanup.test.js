@@ -31,6 +31,7 @@ vi.mock('../../src/utils/crypto.js', () => ({
 }));
 
 import db, { initDb } from '../../src/database/db.js';
+import { initEpgDb } from '../../src/database/epgDb.js';
 import { deleteUserCategory } from '../../src/controllers/channelController.js';
 import { deleteProvider } from '../../src/controllers/providerController.js';
 import { deleteUser } from '../../src/controllers/userController.js';
@@ -38,7 +39,7 @@ import { deleteUser } from '../../src/controllers/userController.js';
 const response = () => ({ status: vi.fn().mockReturnThis(), json: vi.fn() });
 
 describe('series episode alias cascading cleanup', () => {
-  beforeAll(() => initDb(true));
+  beforeAll(() => { initDb(true); initEpgDb(); });
 
   beforeEach(() => {
     db.pragma('foreign_keys = OFF');

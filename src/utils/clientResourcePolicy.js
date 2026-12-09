@@ -11,6 +11,8 @@ const publicRequestHeaders = new Set(['user-agent', 'accept', 'accept-language',
 function privateUrlData(value) {
   for (let depth = 0; depth <= 8; depth++) {
     if (/(?:https?:)?\/\//i.test(value)) return true;
+    // Even an approved metadata host must not expose playback credentials.
+    if (/^\/(?:live|movie|series|timeshift)\/[^/]+\/[^/]+\/(?:[^/]+\/)*(?:\d+\.[a-z0-9]+|manifest\.mpd)(?:$|[?#])/i.test(value)) return true;
     for (const [key, item] of new URLSearchParams(value)) {
       if (sensitiveParameter.test(key) || /(?:https?:)?\/\//i.test(item)) return true;
     }
@@ -38,6 +40,7 @@ export function directMetadataUrl(value, base, requestContext) {
 
 export function sanitizeClientMetadataText(value) {
   if (typeof value !== 'string') return '';
-  return value.replace(/(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s<>"'\u0000-\u001f]+/gi,
+  if (!value.includes('//')) return value;
+  return value.replace(/(?:\b[a-z][a-z0-9+.-]{0,31}:)?\/\/[^\s<>"\u0000-\u001f]+/gi,
     url => directMetadataUrl(url, 'https://metadata.invalid') ? url : '[redacted]');
 }

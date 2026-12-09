@@ -1,3 +1,5 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 // Shared helpers for Xtream-compatible controllers.
 import { isArchiveProgram } from '../utils/archive.js';
 
@@ -22,16 +24,17 @@ export const sanitizeM3uName = (val) => {
 
 export const sanitizeMetadata = (val) => {
   if (val === null || val === undefined) return '';
-  let str = String(val);
+  let str = sanitizeClientMetadataText(String(val));
   // Skip regex replacement when there are no line breaks.
   if (str.indexOf('\n') !== -1 || str.indexOf('\r') !== -1) str = str.replace(/[\r\n]+/g, ' ');
   if (str.indexOf('"') !== -1) str = str.replace(/"/g, "'");
   return str.trim();
 };
 
-export const encodeXtreamEpgText = (val) => val ? Buffer.from(String(val)).toString('base64') : '';
+export const encodeXtreamEpgText = (val) => val ? Buffer.from(sanitizeClientMetadataText(String(val))).toString('base64') : '';
 
-export const formatXtreamEpgListing = (program, epgId, channel) => {
+export const formatXtreamEpgListing = (program, rawEpgId, channel) => {
+  const epgId = publicEpgId(rawEpgId);
   const now = Date.now() / 1000;
   return {
     id: String(program.start),
@@ -98,7 +101,7 @@ export const wantsGzipResponse = (req) => {
   if (queryFlagEnabled(req.query.gzip) || queryFlagEnabled(req.query.gz)) return true;
   const format = String(getFirstQueryValue(req.query.format || req.query.output) || '').trim().toLowerCase();
   if (format === 'gz' || format === 'gzip') return true;
-  return /\bgzip\b/i.test(String(req.headers?.['accept-encoding'] || ''));
+  return req.acceptsEncodings('gzip', 'identity') === 'gzip';
 };
 
 export const cppEndpoint = (req, res) => {

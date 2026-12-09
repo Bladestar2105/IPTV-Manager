@@ -24,15 +24,21 @@ async function logToBackend(level, message, stack) {
       const headers = {'Content-Type': 'application/json'};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      // Enrich stack with current page URL for context
-      const enhancedStack = `${stack || ''}\nLocation: ${window.location.href}`;
+      const page = new URL(window.location.href);
+      const location = page.origin + page.pathname;
+      // Browsers often omit the fragment in stack frames.
+      const withoutFragment = page.href.split('#')[0];
+      const clean = value => String(value || '').replaceAll(page.href, () => location)
+        .replaceAll(withoutFragment, () => location);
+      const trace = clean(stack);
+      const enhancedStack = `${trace}\nLocation: ${location}`;
 
       await fetch('/api/client-logs', {
          method: 'POST',
          headers: headers,
          body: JSON.stringify({
             level,
-            message,
+            message: clean(message),
             stack: enhancedStack,
             user_agent: navigator.userAgent
          })
@@ -259,7 +265,9 @@ let channelPage = 1;
 let channelLimit = 50;
 let channelSearch = '';
 let channelTotal = 0;
-let isLoadingChannels = false;
+let providerChannelRequest = 0;
+let categoryRequest = 0;
+let userChannelRequest = 0;
 let sessionGeneration = 0;
 let userChannelSearch = '';
 let userCategoryChannelsData = [];
@@ -371,6 +379,30 @@ function initClearableInput(inputId) {
   });
 }
 
+function retryTranslations() {
+  return new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = `i18n.js?retry=${Date.now()}`;
+    const finish = () => {
+      clearTimeout(timeout);
+      script.remove();
+      resolve(Boolean(window.availableLanguages));
+    };
+    const timeout = setTimeout(finish, 5000);
+    script.onload = finish;
+    script.onerror = finish;
+    document.head.appendChild(script);
+  });
+}
+
+function showTranslationStartupError() {
+  const alert = document.createElement('div');
+  alert.className = 'alert alert-danger m-3';
+  alert.setAttribute('role', 'alert');
+  alert.textContent = 'Could not load translations. Reload the page to try again.';
+  document.body.prepend(alert);
+}
+
 // i18n: Seite übersetzen
 function translatePage() {
   // Texte übersetzen
@@ -403,28 +435,35 @@ function translatePage() {
   // HTML lang Attribut
   document.documentElement.lang = currentLang;
   
-  console.log(`🌍 Page translated to: ${currentLang}`);
+  console.log(`Page translated to: ${currentLang}`);
 }
 
 // Language Switcher
-document.addEventListener('DOMContentLoaded', () => {
+function initLanguageSelector() {
   const langSelector = document.getElementById('language-selector');
   if (langSelector) {
+    const flag = document.getElementById('language-flag');
+    const updateFlag = () => {
+      const source = langSelector.selectedOptions[0]?.dataset.flag;
+      if (flag && source) flag.src = source;
+    };
     langSelector.value = currentLang;
+    updateFlag();
     langSelector.addEventListener('change', (e) => {
       if (setLanguage(e.target.value)) {
+        updateFlag();
         translatePage();
+        if (!document.getElementById('view-security').classList.contains('d-none')) {
+          loadClientLogs(clientLogPage, clientLogSnapshot);
+        }
         // Listen neu laden
         if (selectedUserId) {
-          loadUserCategories();
-          if (selectedCategoryId) {
-            loadUserCategoryChannels();
-          }
+          loadUserCategories(true);
         }
       }
     });
   }
-});
+}
 
 function updateStatsCounters(type, value) {
     const el = document.getElementById(`stats-${type}`);
@@ -691,6 +730,7 @@ async function loadStalkerDevices(userId) {
 function renderUserDetails(u) {
     if (selectedUserId !== u.id) {
         globalSelectedChannels.clear();
+        updateChannelProviderSelect([]);
     }
     selectedUser = u;
     selectedUserId = u.id;
@@ -1287,6 +1327,7 @@ function updateChannelProviderSelect(providers) {
   const select = document.getElementById('channel-provider-select');
   if (!select) return;
 
+  const previous = select.value;
   select.innerHTML = `<option value="">${t('selectProviderPlaceholder')}</option>`;
 
   const filtered = selectedUserId
@@ -1297,8 +1338,10 @@ function updateChannelProviderSelect(providers) {
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name;
+    opt.selected = String(p.id) === previous;
     select.appendChild(opt);
   });
+  if (previous && !select.value) loadProviderChannels();
 }
 
 function prepareEditProvider(p) {
@@ -1410,15 +1453,15 @@ async function moveListItemToPosition({ids, itemId, position, url, payloadKey, r
 
 async function loadUserCategories(preserveSelection = false) {
   if (!selectedUserId) return;
+  const request = ++categoryRequest;
   const requestGeneration = sessionGeneration;
   const requestUserId = Number(selectedUserId);
   const categoryToKeep = preserveSelection ? selectedCategoryId : null;
   renderLoadingList('category-list');
-  const cats = await fetchJSON(`/api/users/${requestUserId}/categories`);
-  if (requestGeneration !== sessionGeneration || !currentUser || Number(selectedUserId) !== requestUserId || (!currentUser.is_admin && Number(currentUser.id) !== requestUserId)) return;
-  const list = document.getElementById('category-list');
-  list.innerHTML = '';
   selectedCategoryId = null;
+  userChannelRequest++;
+  userCategoryChannelsData = [];
+  document.getElementById('user-channel-search').disabled = true;
 
   // Reset Assigned List
   const userChanList = document.getElementById('user-channel-list');
@@ -1431,6 +1474,20 @@ async function loadUserCategories(preserveSelection = false) {
   if (chanSelectAll) chanSelectAll.checked = false;
   updateChanBulkDeleteBtn();
 
+  const list = document.getElementById('category-list');
+  const isCurrent = () => request === categoryRequest && requestGeneration === sessionGeneration &&
+    Number(selectedUserId) === requestUserId && (currentUser?.is_admin || Number(currentUser?.id) === requestUserId);
+  let cats;
+  try {
+    cats = await fetchJSON(`/api/users/${requestUserId}/categories`);
+  } catch (error) {
+    if (!isCurrent()) return;
+    list.innerHTML = `<li class="list-group-item text-danger">${t('loadingError')}</li>`;
+    console.error('Category load error:', error);
+    return;
+  }
+  if (!isCurrent()) return;
+  list.innerHTML = '';
   const typeRadio = document.querySelector('.category-type-filter:checked');
   const type = typeRadio ? typeRadio.value : 'live';
 
@@ -1511,7 +1568,7 @@ async function loadUserCategories(preserveSelection = false) {
         span.textContent = c.name;
     }
     span.style.cursor = 'pointer';
-    span.style.flex = '1';
+    span.className = 'editor-item-name';
     makeAccessible(span, () => {
       [...list.children].forEach(el => el.classList.remove('active'));
       li.classList.add('active');
@@ -1578,6 +1635,7 @@ async function loadUserCategories(preserveSelection = false) {
     list.appendChild(li);
   });
 
+  initCategorySortable();
   if (categoryToKeep && filtered.some(category => Number(category.id) === Number(categoryToKeep))) {
     const selectedLi = Array.from(list.children).find(li => Number(li.dataset.id) === Number(categoryToKeep));
     if (selectedLi) {
@@ -1586,9 +1644,6 @@ async function loadUserCategories(preserveSelection = false) {
       await loadUserCategoryChannels();
     }
   }
-  
-  // Sortable initialisieren
-  initCategorySortable();
 }
 
 function initCategorySortable() {
@@ -1606,6 +1661,7 @@ function initCategorySortable() {
       ghostClass: 'sortable-ghost',
       dragClass: 'sortable-drag',
       onEnd: async function(evt) {
+        if (evt.oldIndex === evt.newIndex) return;
         const categoryIds = Array.from(list.children).map(li => Number(li.dataset.id));
 
         try {
@@ -1614,12 +1670,11 @@ function initCategorySortable() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({category_ids: categoryIds})
           });
-          console.log(' Category order saved');
         } catch (e) {
           console.error(' Save error:', e);
           alert(t('errorPrefix') + ' ' + e.message);
-          loadUserCategories();
         }
+        await loadUserCategories(true);
       }
     });
   } catch(e) { console.warn('Sortable init error', e); }
@@ -1629,6 +1684,7 @@ function initCategorySortable() {
 let providerCategories = [];
 
 function clearAdminSensitiveState() {
+  resetClientLogs();
   for (const id of ['security-logs-tbody', 'client-logs-tbody', 'blocked-ip-list', 'whitelisted-ip-list',
     'active-streams-tbody', 'top-channels-tbody', 'epg-sources-list', 'available-epg-sources-list', 'user-list', 'export-user-select', 'copy-user-select']) {
     const element = document.getElementById(id);
@@ -1691,7 +1747,6 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     channelPage = 1;
     channelSearch = '';
     channelTotal = 0;
-    isLoadingChannels = false;
     providerCategories = [];
   }
 
@@ -2045,27 +2100,26 @@ async function loadProviderChannels(reset = true) {
   const list = document.getElementById('provider-channel-list');
   
   if (!providerId) {
+    providerChannelRequest++;
+    channelTotal = 0;
+    channelSearch = '';
     list.innerHTML = `<li class="list-group-item text-muted">${t('pleaseSelectProvider')}</li>`;
     searchInput.disabled = true;
     searchInput.value = '';
+    document.getElementById('provider-channel-search-clear')?.classList.add('d-none');
+    const header = document.getElementById('available-channels-header');
+    if (header) header.textContent = t('available', {count: 0});
     return;
   }
 
   if (reset) {
     channelPage = 1;
-    if (!searchInput.value) channelSearch = '';
+    channelSearch = searchInput.value.trim();
 
     renderLoadingList('provider-channel-list', 'loadingChannels');
   }
 
   searchInput.disabled = false;
-  await fetchProviderChannels(reset);
-}
-
-async function fetchProviderChannels(reset) {
-  const select = document.getElementById('channel-provider-select');
-  const providerId = select.value;
-  const list = document.getElementById('provider-channel-list');
   const requestGeneration = sessionGeneration;
   
   const typeRadio = document.querySelector('.channel-type-filter:checked');
@@ -2073,16 +2127,18 @@ async function fetchProviderChannels(reset) {
   // Xtream providers expose radio sources through their live stream list.
   const providerType = type === 'radio' ? 'live' : type;
 
-  isLoadingChannels = true;
+  const request = ++providerChannelRequest;
+  const page = reset ? 1 : channelPage + 1;
+  const isCurrent = () => request === providerChannelRequest && requestGeneration === sessionGeneration &&
+    currentUser && select.value === providerId && searchInput.value.trim() === channelSearch;
   
   try {
-    const url = `/api/providers/${providerId}/channels?type=${providerType}&page=${channelPage}&limit=${channelLimit}&search=${encodeURIComponent(channelSearch)}`;
+    const url = `/api/providers/${providerId}/channels?type=${providerType}&page=${page}&limit=${channelLimit}&search=${encodeURIComponent(channelSearch)}`;
     const res = await fetchJSON(url);
 
-    isLoadingChannels = false;
-    if (requestGeneration !== sessionGeneration || !currentUser || select.value !== providerId) return;
+    if (!isCurrent()) return;
     if (!currentUser.is_admin) await refreshCurrentUserPermissions();
-    if (requestGeneration !== sessionGeneration || !currentUser || select.value !== providerId) return;
+    if (!isCurrent()) return;
 
     // Accept paginated responses and legacy arrays.
     let channels = [];
@@ -2096,24 +2152,13 @@ async function fetchProviderChannels(reset) {
 
     if (reset) list.innerHTML = '';
     renderProviderChannels(channels);
+    channelPage = page;
 
   } catch(e) {
-    isLoadingChannels = false;
+    if (!isCurrent()) return;
     if (e.message === 'Access denied') {
         select.value = '';
-        channelPage = 1;
-        channelSearch = '';
-        channelTotal = 0;
-        list.innerHTML = `<li class="list-group-item text-muted">${t('pleaseSelectProvider')}</li>`;
-        const searchInput = document.getElementById('provider-channel-search');
-        if (searchInput) {
-            searchInput.value = '';
-            searchInput.disabled = true;
-        }
-        const searchClear = document.getElementById('provider-channel-search-clear');
-        if (searchClear) searchClear.classList.add('d-none');
-        const availableHeader = document.getElementById('available-channels-header');
-        if (availableHeader) availableHeader.textContent = t('available', {count: 0});
+        await loadProviderChannels();
         try { await loadProviders(selectedUserId); } catch {}
         return;
     }
@@ -2174,7 +2219,6 @@ function renderProviderChannels(channels) {
         return;
       }
 
-      const originalText = btn.textContent;
       const originalClass = btn.className;
       setLoadingState(btn, true, 'loading', false);
 
@@ -2194,14 +2238,12 @@ function renderProviderChannels(channels) {
 
         setTimeout(() => {
              btn.className = originalClass;
-             btn.textContent = originalText;
-             btn.disabled = false;
+             setLoadingState(btn, false);
         }, 1500);
 
       } catch (e) {
         alert(t('errorPrefix') + ' ' + e.message);
         setLoadingState(btn, false);
-        btn.textContent = originalText;
       }
     };
     
@@ -2222,7 +2264,6 @@ function renderProviderChannels(channels) {
       btn.onclick = async function() {
           setLoadingState(this, true, 'loading');
 
-          channelPage++;
           await loadProviderChannels(false);
 
           if (document.body.contains(this)) {
@@ -2237,15 +2278,28 @@ function renderProviderChannels(channels) {
 
 async function loadUserCategoryChannels() {
   if (!selectedCategoryId) return;
+  const request = ++userChannelRequest;
   const requestGeneration = sessionGeneration;
   const requestUserId = Number(selectedUserId);
   const requestCategoryId = Number(selectedCategoryId);
   const searchInput = document.getElementById('user-channel-search');
-  if (searchInput) searchInput.disabled = false;
+  if (searchInput) searchInput.disabled = true;
+  userCategoryChannelsData = [];
 
   renderLoadingList('user-channel-list');
-  const channels = await fetchJSON(`/api/user-categories/${requestCategoryId}/channels`);
-  if (requestGeneration !== sessionGeneration || !currentUser || Number(selectedUserId) !== requestUserId || Number(selectedCategoryId) !== requestCategoryId) return;
+  const isCurrent = () => request === userChannelRequest && requestGeneration === sessionGeneration &&
+    currentUser && Number(selectedUserId) === requestUserId && Number(selectedCategoryId) === requestCategoryId;
+  let channels;
+  try {
+    channels = await fetchJSON(`/api/user-categories/${requestCategoryId}/channels`);
+  } catch (error) {
+    if (!isCurrent()) return;
+    document.getElementById('user-channel-list').innerHTML = `<li class="list-group-item text-danger">${t('loadingError')}</li>`;
+    console.error('Assigned channel load error:', error);
+    return;
+  }
+  if (!isCurrent()) return;
+  if (searchInput) searchInput.disabled = false;
   userCategoryChannelsData = channels;
 
   renderUserCategoryChannels();
@@ -2256,33 +2310,11 @@ function renderUserCategoryChannels() {
   if (!list) return;
   list.innerHTML = '';
 
-  const filteredChans = userCategoryChannelsData.filter(ch => {
-    if (!userChannelSearch) return true;
-    const search = userChannelSearch.toLowerCase();
-    const nameMatch = ch.name && ch.name.toLowerCase().includes(search);
-    const customNameMatch = ch.custom_name && ch.custom_name.toLowerCase().includes(search);
-    return nameMatch || customNameMatch;
-  });
-
-  const assignedHeader = document.getElementById('assigned-channels-header');
-  if (assignedHeader) assignedHeader.textContent = t('assigned', {count: filteredChans.length});
-
-  if (filteredChans.length === 0) {
-    if (userCategoryChannelsData.length === 0) {
-      list.innerHTML = `<li class="list-group-item text-muted">${t('noChannels')}</li>`;
-    } else {
-      list.innerHTML = `<li class="list-group-item text-muted">${t('noResults', {search: escapeHtml(userChannelSearch)})}</li>`;
-    }
-    if (channelSortable) {
-      channelSortable.destroy();
-      channelSortable = null;
-    }
-    return;
-  }
-  
+  const search = userChannelSearch.toLowerCase();
   const channelIds = userCategoryChannelsData.map(channel => Number(channel.user_channel_id));
 
-  filteredChans.forEach(ch => {
+  userCategoryChannelsData.forEach((ch, index) => {
+    if (search && !ch.name?.toLowerCase().includes(search) && !ch.custom_name?.toLowerCase().includes(search)) return;
     const li = document.createElement('li');
     li.className = 'list-group-item d-flex justify-content-between align-items-center';
     li.dataset.id = ch.user_channel_id;
@@ -2320,12 +2352,12 @@ function renderUserCategoryChannels() {
     positionInput.style.flex = '0 0 4rem';
     positionInput.min = '1';
     positionInput.max = String(channelIds.length);
-    positionInput.value = String(channelIds.indexOf(Number(ch.user_channel_id)) + 1);
+    positionInput.value = String(index + 1);
     positionInput.title = t('sortPosition');
     positionInput.setAttribute('aria-label', t('sortPosition'));
     positionInput.onclick = (e) => e.stopPropagation();
     positionInput.onchange = async () => {
-      const previous = channelIds.indexOf(Number(ch.user_channel_id)) + 1;
+      const previous = index + 1;
       try {
         const moved = await moveListItemToPosition({
           ids: channelIds,
@@ -2354,7 +2386,7 @@ function renderUserCategoryChannels() {
     const nameSpan = document.createElement('span');
     nameSpan.textContent = displayName; // textContent is safe
     nameSpan.title = displayName; // Tooltip for full name
-    nameSpan.style.flex = '1';
+    nameSpan.className = 'editor-item-name';
     li.appendChild(nameSpan);
     
     if (ch.logo) {
@@ -2411,13 +2443,20 @@ function renderUserCategoryChannels() {
     list.appendChild(li);
   });
   
-  // Sortable initialisieren
-  initChannelSortable();
+  const count = list.children.length;
+  const assignedHeader = document.getElementById('assigned-channels-header');
+  if (assignedHeader) assignedHeader.textContent = t('assigned', {count});
+  initChannelSortable(channelIds);
+  if (!count) {
+    const message = channelIds.length ? t('noResults', {search: escapeHtml(userChannelSearch)}) : t('noChannels');
+    list.innerHTML = `<li class="list-group-item text-muted">${message}</li>`;
+  }
 }
 
-function initChannelSortable() {
+function initChannelSortable(originalIds) {
   if (channelSortable) {
     channelSortable.destroy();
+    channelSortable = null;
   }
   
   const list = document.getElementById('user-channel-list');
@@ -2430,7 +2469,12 @@ function initChannelSortable() {
       ghostClass: 'sortable-ghost',
       dragClass: 'sortable-drag',
       onEnd: async function(evt) {
-        const channelIds = Array.from(list.children).map(li => Number(li.dataset.id));
+        if (evt.oldIndex === evt.newIndex) return;
+        const visible = Array.from(list.children, li => Number(li.dataset.id));
+        const visibleIds = new Set(visible);
+        // Only permute visible slots so filtered-out channels keep their positions.
+        let next = 0;
+        const channelIds = originalIds.map(id => visibleIds.has(id) ? visible[next++] : id);
 
         try {
           await fetchJSON(`/api/user-categories/${selectedCategoryId}/channels/reorder`, {
@@ -2438,12 +2482,11 @@ function initChannelSortable() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({channel_ids: channelIds})
           });
-          console.log(' Channel order saved');
         } catch (e) {
           console.error(' Save error:', e);
           alert(t('errorPrefix') + ' ' + e.message);
-          loadUserCategoryChannels();
         }
+        await loadUserCategoryChannels();
       }
     });
   } catch(e) { console.warn('Sortable init error', e); }
@@ -2601,14 +2644,11 @@ document.getElementById('category-form').addEventListener('submit', async e => {
 // === Event Handlers ===
 document.getElementById('channel-provider-select').addEventListener('change', loadProviderChannels);
 
-document.getElementById('provider-channel-search').addEventListener('input', debounce((e) => {
-  channelSearch = e.target.value.trim();
-  loadProviderChannels(true);
-}, 500));
+document.getElementById('provider-channel-search').addEventListener('input', debounce(() => loadProviderChannels(), 500));
 
 document.getElementById('user-channel-search').addEventListener('input', debounce((e) => {
   userChannelSearch = e.target.value.trim();
-  renderUserCategoryChannels();
+  if (!e.target.disabled) renderUserCategoryChannels();
 }, 200));
 
 // === Sync Configuration Management ===
@@ -2776,7 +2816,7 @@ async function loadEpgSources() {
     if (sources.length === 0) {
       list.innerHTML = `<li class="list-group-item text-center py-4 text-muted">
         <div class="mb-2">${t('noEpgSourcesConfigured')}</div>
-        <button class="btn btn-sm btn-primary mt-2" onclick="showAddEpgSourceModal()">
+        <button type="button" class="btn btn-sm btn-primary mt-2" data-action="action-add-epg-source">
           <i class="bi bi-plus-lg" aria-hidden="true"></i> ${t('addEpgSource')}
         </button>
       </li>`;
@@ -3137,7 +3177,17 @@ function populateCountryDropdown(selectId) {
     });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  if (!window.availableLanguages) {
+    if (!await retryTranslations()) {
+      showTranslationStartupError();
+      return;
+    }
+    if (typeof registerAiTranslations === 'function') registerAiTranslations();
+  }
+  initLanguageSelector();
+  initClientLogFilters();
+
   // Populate country dropdowns
   populateCountryDropdown('user-allowed-countries');
   populateCountryDropdown('edit-user-allowed-countries');
@@ -3700,6 +3750,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'action-show-otp': showOtpModal,
         'action-generate-user': generateUser,
         'action-add-provider': showAddProviderModal,
+        'action-add-epg-source': showAddEpgSourceModal,
         'action-copy-all-xtream': () => copyAllXtreamCredentials(e.target.closest('[data-action]')),
         'action-clear-security-logs': clearSecurityLogs,
         'action-clear-client-logs': clearClientLogs,
@@ -3829,14 +3880,14 @@ function switchView(viewName) {
 
 async function loadSecurity() {
   if (!currentUser?.is_admin) return;
+  loadClientLogs();
   const requestGeneration = sessionGeneration;
   try {
-    const [logs, blocked, whitelist, settings, clientLogs] = await Promise.all([
+    const [logs, blocked, whitelist, settings] = await Promise.all([
       fetchJSON('/api/security/logs'),
       fetchJSON('/api/security/blocked'),
       fetchJSON('/api/security/whitelist'),
-      fetchJSON('/api/settings'),
-      fetchJSON('/api/client-logs')
+      fetchJSON('/api/settings')
     ]);
     if (requestGeneration !== sessionGeneration || !currentUser?.is_admin) return;
 
@@ -3959,39 +4010,6 @@ async function loadSecurity() {
         whitelistList.appendChild(li);
     });
 
-    // Render Client Logs
-    const clientLogBody = document.getElementById('client-logs-tbody');
-    clientLogBody.innerHTML = '';
-    if (clientLogs.length === 0) {
-        clientLogBody.innerHTML = `<tr><td colspan="4" class="text-center text-muted">${t('noLogs')}</td></tr>`;
-    } else {
-        clientLogs.forEach(log => {
-            const tr = document.createElement('tr');
-            tr.className = log.level === 'error' ? 'table-danger' : '';
-
-            const tdDate = document.createElement('td');
-            tdDate.textContent = new Date(log.timestamp * 1000).toLocaleString();
-
-            const tdLevel = document.createElement('td');
-            tdLevel.textContent = log.level;
-
-            const tdMessage = document.createElement('td');
-            tdMessage.textContent = log.message;
-
-            const tdStack = document.createElement('td');
-            const small = document.createElement('small');
-            small.textContent = log.stack || log.user_agent || '';
-            tdStack.appendChild(small);
-
-            tr.appendChild(tdDate);
-            tr.appendChild(tdLevel);
-            tr.appendChild(tdMessage);
-            tr.appendChild(tdStack);
-
-            clientLogBody.appendChild(tr);
-        });
-    }
-
   } catch(e) {
     console.error('Security load error:', e);
   }
@@ -4005,11 +4023,172 @@ async function clearSecurityLogs() {
     } catch(e) { alert(e.message); }
 }
 
+const clientLogPageSize = 50;
+let clientLogPage = 0;
+let clientLogSnapshot;
+let clientLogTimer;
+let clientLogRequest;
+
+function cancelClientLogSearch() {
+  clearTimeout(clientLogTimer);
+  clientLogRequest?.abort();
+}
+
+function resetClientLogs() {
+  cancelClientLogSearch();
+  clientLogPage = 0;
+  clientLogSnapshot = undefined;
+  document.getElementById('client-log-filters')?.reset();
+  const pagination = document.getElementById('client-log-pagination');
+  if (pagination) pagination.hidden = true;
+}
+
+function initClientLogFilters() {
+  const form = document.getElementById('client-log-filters');
+  if (!form) return;
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    loadClientLogs();
+  });
+  for (const id of ['client-log-level', 'client-log-from', 'client-log-to']) {
+    document.getElementById(id).addEventListener('change', () => loadClientLogs());
+  }
+  document.getElementById('client-log-search').addEventListener('input', () => {
+    cancelClientLogSearch();
+    clientLogPage = 0;
+    document.getElementById('client-log-pagination').hidden = true;
+    clientLogTimer = setTimeout(() => loadClientLogs(), 300);
+  });
+  document.getElementById('client-log-reset').addEventListener('click', () => {
+    resetClientLogs();
+    loadClientLogs();
+  });
+  document.getElementById('client-log-prev').addEventListener('click', () => loadClientLogs(clientLogPage - 1, clientLogSnapshot));
+  document.getElementById('client-log-next').addEventListener('click', () => loadClientLogs(clientLogPage + 1, clientLogSnapshot));
+}
+
+function showClientLogStatus(message) {
+  const body = document.getElementById('client-logs-tbody');
+  body.replaceChildren();
+  const cell = body.insertRow().insertCell();
+  cell.colSpan = 5;
+  cell.className = 'text-center';
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  status.textContent = message;
+  cell.append(status);
+}
+
+async function loadClientLogs(page = 0, snapshot) {
+  const form = document.getElementById('client-log-filters');
+  if (!currentUser?.is_admin || !form) return;
+  cancelClientLogSearch();
+  const pagination = document.getElementById('client-log-pagination');
+  const previous = document.getElementById('client-log-prev');
+  const next = document.getElementById('client-log-next');
+  const level = document.getElementById('client-log-level').value;
+  const search = document.getElementById('client-log-search').value;
+  const from = document.getElementById('client-log-from').value;
+  const to = document.getElementById('client-log-to').value;
+  const filters = {snapshot, offset: page * clientLogPageSize, limit: clientLogPageSize};
+  if (level) filters.level = level;
+  if (search) filters.search = search;
+  // datetime-local uses the viewer's time zone. Include the whole final minute.
+  if (from) filters.from = new Date(from).getTime() / 1000;
+  if (to) filters.to = new Date(to).getTime() / 1000 + 59;
+  if (!form.checkValidity() || filters.from < 0 || filters.to < 0 || filters.from > filters.to) {
+    pagination.hidden = true;
+    showClientLogStatus(t('logInvalidRange'));
+    return;
+  }
+
+  clientLogRequest = new AbortController();
+  const {signal} = clientLogRequest;
+  previous.disabled = next.disabled = true;
+  showClientLogStatus(t('loading'));
+  try {
+    const {logs, hasMore, snapshot: resultSnapshot} = await fetchJSON('/api/client-logs/search', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(filters),
+      signal
+    });
+    if (signal.aborted || !currentUser?.is_admin) return;
+    clientLogPage = page;
+    clientLogSnapshot = resultSnapshot;
+    renderClientLogs(logs);
+    previous.disabled = page === 0;
+    next.disabled = !hasMore;
+    pagination.hidden = page === 0 && !hasMore;
+    document.getElementById('client-log-page').textContent = t('logPage', {page: page + 1});
+  } catch (error) {
+    if (signal.aborted || !currentUser?.is_admin) return;
+    pagination.hidden = true;
+    showClientLogStatus(t('errorLoadingData'));
+    console.error('Client log search failed', error);
+  }
+}
+
+function renderClientLogs(logs) {
+  if (!logs.length) {
+    showClientLogStatus(t('noLogs'));
+    return;
+  }
+  const body = document.getElementById('client-logs-tbody');
+  body.replaceChildren();
+  const dates = new Intl.DateTimeFormat(currentLang, {dateStyle: 'medium', timeStyle: 'medium'});
+  const icons = {
+    error: 'x-circle-fill', warn: 'exclamation-triangle-fill', info: 'info-circle-fill', debug: 'bug-fill'
+  };
+  for (const log of logs) {
+    const row = body.insertRow();
+    if (log.level === 'error') row.className = 'table-danger';
+    const level = row.insertCell();
+    level.className = 'text-nowrap';
+    const icon = document.createElement('i');
+    const iconName = Object.hasOwn(icons, log.level) ? icons[log.level] : 'journal-text';
+    icon.className = `bi bi-${iconName} me-2`;
+    icon.setAttribute('aria-hidden', 'true');
+    level.append(icon, log.level ?? '');
+
+    const message = row.insertCell();
+    if (log.stack || log.user_agent) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = log.message;
+      details.append(summary);
+      if (log.stack) {
+        const stack = document.createElement('pre');
+        stack.textContent = log.stack;
+        details.append(stack);
+      }
+      if (log.user_agent) {
+        const browser = document.createElement('small');
+        browser.textContent = `${t('logLatestBrowser')}: ${log.user_agent}`;
+        details.append(browser);
+      }
+      message.append(details);
+    } else {
+      message.textContent = log.message;
+    }
+    const count = row.insertCell();
+    count.className = 'text-end';
+    count.dataset.label = t('logCount');
+    count.textContent = log.count;
+    const first = row.insertCell();
+    first.dataset.label = t('logFirstSeen');
+    first.textContent = dates.format(log.first_seen * 1000);
+    const last = row.insertCell();
+    last.dataset.label = t('logLastSeen');
+    last.textContent = dates.format(log.last_seen * 1000);
+  }
+}
+
 async function clearClientLogs() {
-    if(!confirm(t('confirmClearLogs'))) return;
+    if(!confirm(t('confirmClearAllClientLogs'))) return;
     try {
         await fetchJSON('/api/client-logs', {method: 'DELETE'});
-        loadSecurity();
+        loadClientLogs();
     } catch(e) { alert(e.message); }
 }
 

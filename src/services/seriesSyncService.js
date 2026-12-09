@@ -334,7 +334,7 @@ export async function syncSeriesEpisodes(providerId) {
       console.debug(`Episode sync for source ${sourceKey}: everything up to date (${totalSeries} series)`);
       return { synced: 0, failed: 0, total: 0 };
     }
-    console.info(`📺 Episode sync for source ${sourceKey} (triggered by ${provider.name}): ${queue.length}/${totalSeries} series to update`);
+    console.info(`Episode sync for source ${sourceKey} (triggered by ${provider.name}): ${queue.length}/${totalSeries} series to update`);
 
     const applySeries = createSeriesEpisodeWriter(sourceKey);
 
@@ -387,7 +387,7 @@ export async function syncSeriesEpisodes(providerId) {
             synced = true;
             failuresByProvider.set(candidate.providerId, 0);
             if (processed % 250 === 0) {
-              console.info(`📺 Episode sync progress (${sourceKey}): ${processed}/${queue.length} series`);
+              console.info(`Episode sync progress (${sourceKey}): ${processed}/${queue.length} series`);
             }
             break;
           } catch (e) {
@@ -419,14 +419,14 @@ export async function syncSeriesEpisodes(providerId) {
     const givenUp = queuedProviders.size > 0 && [...queuedProviders].every(id => givenUpProviders.has(id));
     if (givenUp) {
       cooldownSeconds = EPISODE_SYNC_GIVE_UP_COOLDOWN_SECONDS;
-      console.warn(`⚠️ Episode sync for source ${sourceKey} gave up: every one of its ${queuedProviders.size} provider account(s)` +
+      console.warn(`Episode sync for source ${sourceKey} gave up: every one of its ${queuedProviders.size} provider account(s)` +
         ` hit ${EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES} consecutive upstream failures (${processed}/${queue.length} series updated).` +
         ` Holding the source back for ${cooldownSeconds}s so its providers do not repeat the run`);
     } else if (givenUpProviders.size > 0) {
-      console.warn(`⚠️ Episode sync for source ${sourceKey}: ${givenUpProviders.size} of ${queuedProviders.size} provider account(s)` +
+      console.warn(`Episode sync for source ${sourceKey}: ${givenUpProviders.size} of ${queuedProviders.size} provider account(s)` +
         ` stopped answering and were skipped (${processed}/${queue.length} series updated); the panel itself still answers`);
     } else {
-      console.info(`✅ Episode sync completed for source ${sourceKey}: ${processed} series updated (${episodeCount} episodes), ${failed} failed`);
+      console.info(`Episode sync completed for source ${sourceKey}: ${processed} series updated (${episodeCount} episodes), ${failed} failed`);
     }
     if (dbFailures > 0) {
       console.warn(`Episode sync for provider ${provider.name}: ${dbFailures} write(s) lost to database contention`);

@@ -17,13 +17,6 @@ vi.mock('node-fetch', () => ({
   })
 }));
 
-vi.mock('@iptv/xtream-api', () => ({
-  Xtream: class {
-      constructor() {}
-      getChannels() { return Promise.resolve([]); }
-  }
-}));
-
 vi.mock('../src/utils/crypto.js', () => ({
   decrypt: (val) => val,
   encrypt: (val) => val

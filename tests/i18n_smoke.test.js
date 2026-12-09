@@ -52,7 +52,8 @@ describe('i18n smoke checks', () => {
     for (const [locale, error] of Object.entries({en: 'Error', de: 'Fehler', fr: 'Erreur', el: 'Σφάλμα'})) {
       const playerStatus = {innerHTML: ''};
       vm.runInNewContext(`${functions}\nhandlePlaybackFailure('live');`, {
-        playerStatus, t: key => translations[locale][key] || key,
+        playerStatus, transcodeSwitch: { checked: false }, video: {},
+        t: key => translations[locale][key] || key,
         showToast() {}, console: {error() {}}
       });
       expect(playerStatus.innerHTML, locale).toContain(`>${error}</span>`);

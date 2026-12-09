@@ -262,10 +262,6 @@ export function retargetCategoryMapping(database, mapping, targetId) {
   return updated ? { success: true, ...reconciliation } : null;
 }
 
-export function unmapCategoryMapping(database, mapping) {
-  return retargetCategoryMapping(database, mapping, null);
-}
-
 export function upsertCategoryMappingWithReconciliation(database, {
   providerId,
   userId,

@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import ffmpeg from 'fluent-ffmpeg';
 import streamManager from '../services/streamManager.js';
 import { getXtreamUser } from '../services/authService.js';
 import { redactUrl } from '../utils/helpers.js';
@@ -26,6 +25,7 @@ import {
   recordStreamStat,
   reserveChannelSession,
   sendPlaybackDocument,
+  sendTransportTranscode,
   shareGuestAllowed
 } from './streamControllerHelpers.js';
 import { proxyMovie, proxySeries } from './streamMediaController.js';
@@ -206,66 +206,9 @@ export const proxyLive = async (req, res) => {
 
     const { headers: fetchHeaders } = buildStreamHeaders(channel.user_agent, channel.metadata, 'Live');
 
-    const shouldTranscode = (req.query.transcode === 'true') || (reqExt === 'mp4');
-
-    if (shouldTranscode) {
-      try {
-        const result = await fetchWithBackups(remoteUrl, backupStreamUrls, {
-          headers: fetchHeaders,
-          redirect: 'follow'
-        }, { req, res });
-        const upstream = result.response;
-
-        const isMp4 = (reqExt === 'mp4');
-        const isMp3 = (reqExt === 'mp3');
-        const outputFormat = isMp4 ? 'mp4' : (isMp3 ? 'mp3' : 'mpegts');
-        const contentType = isMp4 ? 'video/mp4' : (isMp3 ? 'audio/mpeg' : 'video/mp2t');
-
-        res.setHeader('Content-Type', contentType);
-        res.setHeader('Connection', 'keep-alive');
-
-        const outputOptions = isMp3
-          ? ['-vn', '-c:a libmp3lame', '-b:a 128k', '-f mp3']
-          : ['-c:v copy', '-c:a aac', '-b:a 128k', `-f ${outputFormat}`];
-
-        if (isMp4) {
-            outputOptions.push('-movflags frag_keyframe+empty_moov');
-        }
-
-        const command = ffmpeg(upstream.body)
-          .inputFormat('mpegts')
-          .outputOptions(outputOptions)
-          .on('error', (err) => {
-            if (err.message && !err.message.includes('Output stream closed') && !err.message.includes('SIGKILL')) {
-               console.error('FFmpeg error:', err.message);
-            }
-            cleanup();
-          })
-          .on('end', cleanup)
-          .on('progress', () => streamManager.touch(connectionId));
-
-        command.pipe(res, { end: true });
-
-        streamManager.localStreams.set(connectionId, {
-          destroy: () => {
-            try { command.kill('SIGKILL'); } catch {}
-            try { if (upstream.body && !upstream.body.destroyed) upstream.body.destroy(); } catch {}
-            try { if (!res.destroyed) res.destroy(); } catch {}
-          }
-        });
-
-        attachResponseCleanup(req, res, () => {
-          try { command.kill('SIGKILL'); } catch {}
-          cleanup();
-        });
-        return;
-
-      } catch (e) {
-        console.error('Transcode setup error:', e.message);
-        streamManager.localStreams.delete(connectionId);
-        cleanup();
-        return res.sendStatus(502);
-      }
+    if (wantsTranscode || reqExt === 'mp4') {
+      const format = reqExt === 'mp4' ? 'mp4' : (reqExt === 'mp3' ? 'mp3' : 'mpegts');
+      return sendTransportTranscode(req, res, remoteUrl, backupStreamUrls, fetchHeaders, format, connectionId);
     }
 
     let upstream, successfulUrl, selectedUrl;
@@ -433,11 +376,10 @@ export const proxyTimeshift = async (req, res) => {
       const now = Math.floor(Date.now() / 1000);
       let archiveProgram;
       try {
-        const { getEpgProgramsForChannels } = await import('../services/epgService.js');
-        const programs = channel.tv_archive && channel.epg_channel_id
-          ? getEpgProgramsForChannels(new Set([channel.epg_channel_id]), epochStart - 1, epochStart + durationNumber * 60 + 1, 10).get(channel.epg_channel_id) || []
-          : [];
-        archiveProgram = programs.find(program => Number(program.start) === epochStart);
+        const { getEpgProgramAtStart } = await import('../services/epgService.js');
+        archiveProgram = channel.tv_archive && channel.epg_channel_id
+          ? getEpgProgramAtStart({ ...channel, epg_id: channel.epg_channel_id }, epochStart)
+          : null;
       } catch {
         archiveProgram = null;
       }
@@ -463,7 +405,9 @@ export const proxyTimeshift = async (req, res) => {
 
     const sessionName = `${channel.name} (Timeshift)`;
 
-    if (!await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: false })) return;
+    const outputMp4 = req.path.endsWith('.mp4');
+    const wantsTranscode = outputMp4 || (req.path.endsWith('.ts') && req.query.transcode === 'true');
+    if (!await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: wantsTranscode })) return;
 
     channel.provider_pass = decrypt(channel.provider_pass);
 
@@ -483,6 +427,10 @@ export const proxyTimeshift = async (req, res) => {
     }, 'Timeshift');
 
     const { headers } = buildStreamHeaders(channel.user_agent, channel.metadata, 'Timeshift');
+
+    if (wantsTranscode) {
+      return sendTransportTranscode(req, res, remoteUrl, backupStreamUrls, headers, outputMp4 ? 'mp4' : 'mpegts', connectionId);
+    }
 
     let upstream, successfulUrl, selectedUrl;
     try {

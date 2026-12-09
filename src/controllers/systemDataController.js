@@ -7,6 +7,7 @@ import { encryptWithPassword, decryptWithPassword, decrypt, encrypt } from '../u
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { clearSettingsCache, isSafeUrl, resolveAssignmentGrant } from '../utils/helpers.js';
 import { getGeoIpUpdatePlan, reloadGeoIpData, runGeoIpUpdateProcess } from '../services/geoIpUpdateService.js';
+import { clearChannelsCache } from '../services/cacheService.js';
 import { parseTimeshiftTimezone } from '../utils/timezone.js';
 import {
   normalizeAssignmentOrigin,
@@ -18,6 +19,64 @@ import {
   validateStoredMappingAssignment
 } from '../services/categoryMappingService.js';
 
+function readExportSnapshot(userId) {
+  const exportAll = !userId || userId === 'all';
+  let users;
+  if (!exportAll) {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(userId));
+    if (!user) return null;
+    users = [user];
+  } else {
+    users = db.prepare('SELECT * FROM users').all();
+  }
+
+  const data = {
+    version: 2,
+    assignment_provenance_version: 1,
+    otp_secret_encoding: 'plaintext-v1',
+    timestamp: Date.now(),
+    users,
+    providers: [],
+    categories: [],
+    channels: [],
+    mappings: [],
+    epg_channel_mappings: [],
+    sync_configs: []
+  };
+  const userIds = users.map(user => user.id);
+  const userPlaceholders = Array(userIds.length).fill('?').join(',');
+  data.providers = exportAll
+    ? db.prepare('SELECT * FROM providers').all()
+    : db.prepare(`SELECT * FROM providers WHERE user_id IN (${userPlaceholders})`).all(...userIds);
+
+  const providerIds = data.providers.map(provider => provider.id);
+  if (providerIds.length > 0) {
+    const provPlaceholders = Array(providerIds.length).fill('?').join(',');
+    data.channels = db.prepare(`SELECT * FROM provider_channels WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
+    data.mappings = db.prepare(`SELECT * FROM category_mappings WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
+    data.epg_channel_mappings = db.prepare(`
+      SELECT m.provider_channel_id, m.epg_channel_id
+      FROM epg_channel_mappings m
+      JOIN provider_channels pc ON pc.id = m.provider_channel_id
+      WHERE pc.provider_id IN (${provPlaceholders})
+    `).all(...providerIds);
+    data.sync_configs = db.prepare(`SELECT * FROM sync_configs WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
+  }
+
+  if (users.length === 0) return data;
+  data.categories = db.prepare(`SELECT * FROM user_categories WHERE user_id IN (${userPlaceholders})`).all(...userIds);
+  const userChannels = db.prepare(`
+    SELECT uc.*
+    FROM user_channels uc
+    JOIN user_categories cat ON cat.id = uc.user_category_id
+    WHERE cat.user_id IN (${userPlaceholders})
+  `).all(...userIds);
+  for (const userChannel of userChannels) {
+    data.channels.push({...userChannel, type: 'user_assignment'});
+  }
+  return data;
+}
+
 export const exportData = (req, res) => {
   try {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
@@ -28,72 +87,17 @@ export const exportData = (req, res) => {
       return res.status(400).json({error: 'Password required for encryption'});
     }
 
-    const exportData = {
-      version: 2,
-      assignment_provenance_version: 1,
-      otp_secret_encoding: 'plaintext-v1',
-      timestamp: Date.now(),
-      users: [],
-      providers: [],
-      categories: [],
-      channels: [],
-      mappings: [],
-      sync_configs: []
-    };
+    const exportData = db.transaction(readExportSnapshot)(user_id);
+    if (!exportData) return res.status(404).json({error: 'User not found'});
 
-    let usersToExport = [];
-    if (user_id && user_id !== 'all') {
-      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(user_id));
-      if (!user) return res.status(404).json({error: 'User not found'});
-      usersToExport.push(user);
-    } else {
-      usersToExport = db.prepare('SELECT * FROM users').all();
-    }
-
-    exportData.users = usersToExport.map(user => {
+    exportData.users = exportData.users.map(user => {
       const otpSecret = decrypt(user.otp_secret);
       if (user.otp_enabled && !otpSecret) throw new Error('Cannot export an enabled OTP secret that cannot be decrypted');
       return { ...user, otp_secret: otpSecret || null };
     });
 
-    if (usersToExport.length > 0) {
-       const userIds = usersToExport.map(u => u.id);
-       const userPlaceholders = Array(userIds.length).fill('?').join(',');
-
-       const providers = db.prepare(`SELECT * FROM providers WHERE user_id IN (${userPlaceholders})`).all(...userIds);
-
-       const providerIds = [];
-       for (const p of providers) {
-          p.password = decrypt(p.password) || p.password;
-          providerIds.push(p.id);
-       }
-       exportData.providers = providers;
-
-       if (providerIds.length > 0) {
-          const provPlaceholders = Array(providerIds.length).fill('?').join(',');
-
-          const channels = db.prepare(`SELECT * FROM provider_channels WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
-          exportData.channels = channels;
-
-          const mappings = db.prepare(`SELECT * FROM category_mappings WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
-          exportData.mappings = mappings;
-
-          const syncs = db.prepare(`SELECT * FROM sync_configs WHERE provider_id IN (${provPlaceholders})`).all(...providerIds);
-          exportData.sync_configs = syncs;
-       }
-
-       const categories = db.prepare(`SELECT * FROM user_categories WHERE user_id IN (${userPlaceholders})`).all(...userIds);
-       exportData.categories = categories;
-
-       const userChannels = db.prepare(`
-         SELECT uc.*
-         FROM user_channels uc
-         JOIN user_categories cat ON cat.id = uc.user_category_id
-         WHERE cat.user_id IN (${userPlaceholders})
-       `).all(...userIds);
-       for (const userChannel of userChannels) {
-          exportData.channels.push({...userChannel, type: 'user_assignment'});
-       }
+    for (const provider of exportData.providers) {
+      provider.password = decrypt(provider.password) || provider.password;
     }
 
     const jsonStr = JSON.stringify(exportData);
@@ -227,17 +231,16 @@ async function validateImportedProviders(providers) {
 }
 
 export const importData = async (req, res) => {
-  if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
-  let tempPath = null;
+  const tempPath = req.file?.path;
   try {
-    const { password } = req.body;
+    if (!req.user?.is_admin) return res.status(403).json({error: 'Access denied'});
+    const password = req.body?.password;
     const allowCrossOwner = req.body?.allow_cross_owner === true ||
       req.body?.allow_cross_owner === 'true';
-    if (!req.file || !password) {
+    if (!tempPath || !password) {
       return res.status(400).json({error: 'File and password required'});
     }
 
-    tempPath = req.file.path;
     const decoded = await decodeImportFile(tempPath, password);
     if (decoded.error) return res.status(400).json(decoded.error);
 
@@ -248,6 +251,12 @@ export const importData = async (req, res) => {
     }
     if (importData.otp_secret_encoding !== undefined && importData.otp_secret_encoding !== 'plaintext-v1') {
       return res.status(400).json({error: 'Unsupported OTP secret encoding'});
+    }
+    const epgMappings = importData.epg_channel_mappings ?? [];
+    if (!Array.isArray(epgMappings) || epgMappings.some(mapping =>
+      !Number.isSafeInteger(mapping?.provider_channel_id) || mapping.provider_channel_id <= 0 || typeof mapping.epg_channel_id !== 'string'
+    )) {
+      return res.status(400).json({error: 'Invalid EPG channel mappings'});
     }
     const trustedModernFormat = Number(importData.version) === 2 &&
       Number(importData.assignment_provenance_version) === 1;
@@ -338,13 +347,13 @@ export const importData = async (req, res) => {
       }
 
       const insertProviderStmt = db.prepare(`
-        INSERT INTO providers (name, url, username, password, epg_url, user_id, epg_update_interval, epg_enabled, expiry_date, backup_urls, user_agent, max_connections, timeshift_timezone)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO providers (name, url, username, password, epg_url, user_id, epg_update_interval, epg_enabled, expiry_date, backup_urls, user_agent, max_connections, timeshift_timezone, use_mapped_epg_icon)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const p of importData.providers || []) {
-        const newUserId = userIdMap.get(p.user_id);
-        if (!newUserId) continue;
+        const newUserId = p.user_id === null ? null : userIdMap.get(p.user_id);
+        if (newUserId === undefined) continue;
 
         const newPassword = encrypt(p.password);
 
@@ -361,7 +370,8 @@ export const importData = async (req, res) => {
           p.backup_urls || null,
           p.user_agent || null,
           p.max_connections || 0,
-          parseTimeshiftTimezone(p.timeshift_timezone).value
+          parseTimeshiftTimezone(p.timeshift_timezone).value,
+          Number(p.use_mapped_epg_icon) === 1 ? 1 : 0
         );
 
         providerIdMap.set(p.id, info.lastInsertRowid);
@@ -408,6 +418,12 @@ export const importData = async (req, res) => {
         );
         providerChannelIdMap.set(ch.id, info.lastInsertRowid);
         providerChannelOwnerMap.set(info.lastInsertRowid, providerOwnerMap.get(newProvId));
+      }
+
+      const insertEpgMapping = db.prepare('INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (?, ?)');
+      for (const mapping of epgMappings) {
+        const newChannelId = providerChannelIdMap.get(mapping.provider_channel_id);
+        if (newChannelId) insertEpgMapping.run(newChannelId, mapping.epg_channel_id);
       }
 
       const insertCategoryStmt = db.prepare('INSERT INTO user_categories (user_id, name, is_adult, sort_order, type) VALUES (?, ?, ?, ?, ?)');
@@ -587,6 +603,7 @@ export const importData = async (req, res) => {
 
     })();
 
+    clearChannelsCache();
     if (stats.channels_merged === 0) delete stats.channels_merged;
     res.json({success: true, stats});
 

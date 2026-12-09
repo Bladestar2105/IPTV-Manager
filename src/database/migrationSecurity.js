@@ -11,7 +11,7 @@ export function migrateOtpSchema(db) {
     if (!adminCols.includes('otp_secret')) {
       db.exec('ALTER TABLE admin_users ADD COLUMN otp_secret TEXT');
       db.exec('ALTER TABLE admin_users ADD COLUMN otp_enabled INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: OTP columns added to admin_users');
+      console.log('DB Migration: OTP columns added to admin_users');
     }
 
     const userTable = db.prepare("PRAGMA table_info(users)").all();
@@ -20,7 +20,7 @@ export function migrateOtpSchema(db) {
     if (!userCols.includes('otp_secret')) {
       db.exec('ALTER TABLE users ADD COLUMN otp_secret TEXT');
       db.exec('ALTER TABLE users ADD COLUMN otp_enabled INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: OTP columns added to users');
+      console.log('DB Migration: OTP columns added to users');
     }
   } catch (e) {
     console.error('OTP Schema migration error:', e);
@@ -34,7 +34,7 @@ export function migrateWebUiAccess(db) {
 
     if (!userCols.includes('webui_access')) {
       db.exec('ALTER TABLE users ADD COLUMN webui_access INTEGER DEFAULT 1');
-      console.log('✅ DB Migration: webui_access column added to users');
+      console.log('DB Migration: webui_access column added to users');
     }
   } catch (e) {
     console.error('WebUI Access Schema migration error:', e);
@@ -48,7 +48,7 @@ export function migrateUserProviderAccess(db) {
 
     if (!userCols.includes('provider_access')) {
       db.exec('ALTER TABLE users ADD COLUMN provider_access INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: provider_access column added to users');
+      console.log('DB Migration: provider_access column added to users');
     }
   } catch (e) {
     console.error('Provider Access Schema migration error:', e);
@@ -70,7 +70,7 @@ export function migrateProviderPasswords(db) {
       db.prepare('UPDATE providers SET password = ? WHERE id = ?').run(enc, p.id);
       migrated++;
     }
-    if (migrated > 0) console.log(`🔐 Encrypted passwords for ${migrated} providers`);
+    if (migrated > 0) console.log(`Encrypted passwords for ${migrated} providers`);
   } catch (e) {
     console.error('Migration error:', e);
   }
@@ -81,11 +81,11 @@ export function migrateOptimizeDatabase(db) {
     const isOptimized = db.prepare("SELECT value FROM settings WHERE key = 'db_optimized_v1'").get();
 
     if (!isOptimized) {
-       console.log('🧹 Optimizing database (removing duplicates)... this may take a while.');
+       console.log('Optimizing database (removing duplicates)... this may take a while.');
 
        // 1. Drop epg_cache table
        db.exec('DROP TABLE IF EXISTS epg_cache');
-       console.log('✅ Dropped epg_cache table');
+       console.log('Dropped epg_cache table');
 
        // 2. Clean metadata in provider_channels
        const rows = db.prepare('SELECT id, metadata FROM provider_channels WHERE metadata IS NOT NULL').all();
@@ -116,12 +116,12 @@ export function migrateOptimizeDatabase(db) {
          }
        })();
 
-       console.log(`✅ Cleaned metadata for ${updatedCount} channels`);
+       console.log(`Cleaned metadata for ${updatedCount} channels`);
 
        // 3. VACUUM
-       console.log('🧹 Running VACUUM to reclaim space...');
+       console.log('Running VACUUM to reclaim space...');
        db.exec('VACUUM');
-       console.log('✅ Database optimized');
+       console.log('Database optimized');
 
        // 4. Mark as done
        db.prepare("INSERT INTO settings (key, value) VALUES ('db_optimized_v1', 'true')").run();
@@ -139,7 +139,7 @@ export function checkIsAdultColumn(db) {
 
     if (!columns.includes('is_adult')) {
       db.exec('ALTER TABLE user_categories ADD COLUMN is_adult INTEGER DEFAULT 0');
-      console.log('✅ DB Migration: is_adult column added');
+      console.log('DB Migration: is_adult column added');
     }
   } catch (e) {
     console.error('Migration error:', e);
@@ -204,7 +204,7 @@ export function migrateOtpSecrets(db) {
     })();
 
     if (migratedUsers > 0 || migratedAdmins > 0) {
-      console.log(`🔐 Encrypted OTP secrets for ${migratedUsers} users and ${migratedAdmins} admins`);
+      console.log(`Encrypted OTP secrets for ${migratedUsers} users and ${migratedAdmins} admins`);
     }
   } catch (e) {
     console.error('OTP Secret migration error:', e);
@@ -233,7 +233,7 @@ export function migrateUserPasswords(db) {
     }
 
     if (migratedCount > 0) {
-      console.log(`🔐 Migrated ${migratedCount} user passwords to bcrypt hashes`);
+      console.log(`Migrated ${migratedCount} user passwords to bcrypt hashes`);
     }
   } catch (e) {
     console.error('User Password migration error:', e);

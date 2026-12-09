@@ -1,72 +1,66 @@
-import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { state, fetchSafe, readBodyWithLimit, discardBody, acquireLock, release } = vi.hoisted(() => ({
-  state: {}, fetchSafe: vi.fn(), readBodyWithLimit: vi.fn(), discardBody: vi.fn(), acquireLock: vi.fn(), release: vi.fn(),
+const dataDir = mkdtempSync(join(tmpdir(), 'iptv-archive-'));
+const fetchSafe = vi.fn(), readBodyWithLimit = vi.fn(), discardBody = vi.fn();
+vi.mock('../src/config/constants.js', async original => ({
+  ...(await original()), DATA_DIR: dataDir, EPG_DB_PATH: join(dataDir, 'epg.db'),
 }));
-vi.mock('../src/database/db.js', () => ({ default: { prepare: (...args) => state.main.prepare(...args) } }));
-vi.mock('../src/database/epgDb.js', () => ({ default: {
-  prepare: (...args) => state.epg.prepare(...args),
-  transaction: (...args) => state.epg.transaction(...args),
-  get inTransaction() { return state.epg.inTransaction; },
-} }));
 vi.mock('../src/utils/network.js', () => ({ fetchSafe, readBodyWithLimit, discardBody }));
-vi.mock('../src/utils/crypto.js', () => ({ decrypt: value => value }));
-vi.mock('../src/services/providerLockService.js', () => ({ acquireLock }));
-
-state.main = new Database(':memory:');
-state.epg = new Database(':memory:');
-state.main.exec(`
-  CREATE TABLE providers (id INTEGER PRIMARY KEY, url TEXT, username TEXT, password TEXT);
-  CREATE TABLE provider_channels (id INTEGER PRIMARY KEY, provider_id INTEGER, remote_stream_id INTEGER,
-    name TEXT, stream_type TEXT, epg_channel_id TEXT, tv_archive INTEGER, tv_archive_duration INTEGER);
-  CREATE TABLE user_categories (id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT);
-  CREATE TABLE user_channels (id INTEGER PRIMARY KEY, provider_channel_id INTEGER, user_category_id INTEGER,
-    is_hidden INTEGER DEFAULT 0, authorization_revoked INTEGER DEFAULT 0);
-  CREATE VIEW authorized_user_channels AS SELECT * FROM user_channels WHERE authorization_revoked = 0;
-  CREATE TABLE epg_channel_mappings (provider_channel_id INTEGER, epg_channel_id TEXT);
-  INSERT INTO providers VALUES (1, 'https://provider.invalid', 'upstream-user', 'upstream-secret');
-  INSERT INTO provider_channels VALUES (11, 1, 789, 'News', 'live', 'news', 1, 30);
-  INSERT INTO user_categories VALUES (21, 7, 'live');
-  INSERT INTO user_channels VALUES (101, 11, 21, 0, 0);
+const dbModule = await import('../src/database/db.js');
+const { default: db, initDb, openDbConnection } = dbModule;
+const { default: epg, initEpgDb } = await import('../src/database/epgDb.js');
+const { encrypt } = await import('../src/utils/crypto.js');
+const { clearEpgData } = await import('../src/services/epgCleanupService.js');
+initDb(true);
+initEpgDb();
+db.exec(`
+  INSERT INTO users (id, username, password) VALUES (7, 'viewer', 'test');
+  INSERT INTO providers (id, name, url, username, password, user_id)
+    VALUES (1, 'Provider', 'https://provider.invalid', 'upstream-user', '', 7);
+  INSERT INTO provider_channels (id, provider_id, remote_stream_id, name, stream_type, epg_channel_id, tv_archive, tv_archive_duration)
+    VALUES (11, 1, 789, 'News', 'live', 'news', 1, 30), (12, 1, 790, 'Regional', 'live', 'news', 1, 30);
+  INSERT INTO user_categories (id, user_id, name, type) VALUES (21, 7, 'Live', 'live');
+  INSERT INTO user_channels (id, provider_channel_id, user_category_id) VALUES (101, 11, 21), (102, 12, 21);
 `);
-state.epg.exec(`
-  CREATE TABLE epg_channels (id TEXT, name TEXT, logo TEXT, source_type TEXT, source_id INTEGER, updated_at INTEGER,
-    PRIMARY KEY (id, source_type, source_id));
-  CREATE TABLE epg_programs (channel_id TEXT, source_type TEXT, source_id INTEGER, start INTEGER, stop INTEGER,
-    title TEXT, desc TEXT, lang TEXT, PRIMARY KEY (channel_id, source_type, source_id, start));
-`);
+db.prepare('UPDATE providers SET password = ?').run(encrypt('upstream-secret'));
 
 const { refreshProviderArchive } = await import('../src/services/providerArchiveService.js');
-const now = 1800000000;
+const now = Math.floor(Date.now() / 1000);
 const oldStart = now - 20 * 86400;
 const encoded = value => Buffer.from(value).toString('base64');
 const archive = () => ({ start_timestamp: oldStart, stop_timestamp: oldStart + 3600,
   title: encoded('Twenty days ago'), description: encoded('Historic show'), channel_id: 'upstream-identity',
   url: 'https://provider.invalid/upstream-user/upstream-secret', stream_icon: 'https://provider.invalid/private.jpg' });
-const stored = () => state.epg.prepare('SELECT * FROM epg_programs ORDER BY start').all();
+const stored = () => epg.prepare('SELECT * FROM epg_archive_programs ORDER BY start, provider_channel_id').all();
+const shared = () => epg.prepare('SELECT title FROM epg_programs ORDER BY start').all().map(row => row.title);
 
 describe('lazy provider archive backfill', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
-    state.main.exec(`UPDATE user_channels SET is_hidden = 0, authorization_revoked = 0;
+    db.exec(`UPDATE user_channels SET is_hidden = 0, authorization_revoked = 0;
       UPDATE provider_channels SET tv_archive = 1, tv_archive_duration = 30;
-      DELETE FROM epg_channel_mappings;`);
-    state.epg.exec('DELETE FROM epg_programs; DELETE FROM epg_channels;');
-    acquireLock.mockReturnValue({ release });
+      DELETE FROM provider_locks; DELETE FROM epg_channel_mappings;`);
+    epg.exec('DELETE FROM epg_archive_programs; DELETE FROM epg_programs; DELETE FROM epg_channels;');
     fetchSafe.mockResolvedValue({ ok: true });
     readBodyWithLimit.mockResolvedValue({ epg_listings: [archive()] });
   });
 
-  afterAll(() => { vi.restoreAllMocks(); state.main.close(); state.epg.close(); });
+  afterAll(() => { vi.restoreAllMocks(); db.close(); epg.close(); rmSync(dataDir, { recursive: true, force: true }); });
 
   it('recovers older upstream history without replacing current or custom source programmes', async () => {
-    state.main.prepare('INSERT INTO epg_channel_mappings VALUES (11, ?)').run('manual-news');
-    state.epg.prepare("INSERT INTO epg_channels VALUES ('manual-news', 'Custom News', '', 'custom', 99, ?)").run(now);
-    state.epg.prepare("INSERT INTO epg_programs VALUES ('manual-news', 'custom', 99, ?, ?, 'Custom past', '', '')").run(oldStart + 7200, oldStart + 10800);
-    state.epg.prepare("INSERT INTO epg_programs VALUES ('manual-news', 'custom', 99, ?, ?, 'Local current', '', '')").run(now - 60, now + 3600);
+    db.prepare('INSERT INTO epg_channel_mappings (provider_channel_id, epg_channel_id) VALUES (11, ?)').run('manual-news');
+    epg.prepare("INSERT INTO epg_channels VALUES ('manual-news', 'Custom News', '', 'custom', 99, ?)").run(now);
+    const seed = epg.prepare(`INSERT INTO epg_programs (channel_id, source_type, source_id, start, stop, title)
+      VALUES ('manual-news', 'custom', 99, ?, ?, ?)`);
+    seed.run(oldStart + 7200, oldStart + 10800, 'Custom past');
+    seed.run(now - 60, now + 3600, 'Local current');
     readBodyWithLimit.mockResolvedValue({ epg_listings: [archive(), {
+      ...archive(), title: encoded('Duplicate in the same source'),
+    }, {
       ...archive(), start_timestamp: now - 60, stop_timestamp: now + 3600, title: encoded('Upstream current'),
     }, {
       ...archive(), start_timestamp: oldStart + 7200, stop_timestamp: oldStart + 10800, title: encoded('Overlapping custom past'),
@@ -79,16 +73,30 @@ describe('lazy provider archive backfill', () => {
     expect(url.searchParams.get('stream_id')).toBe('789');
     expect(url.searchParams.get('username')).toBe('upstream-user');
     expect(readBodyWithLimit).toHaveBeenCalledWith(expect.anything(), { as: 'json', timeoutMs: 10000, maxBytes: 8 * 1024 * 1024 });
-    expect(stored().map(row => row.title)).toEqual(['Twenty days ago', 'Custom past', 'Local current']);
-    expect(stored().find(row => row.source_type === 'provider')).toMatchObject({ channel_id: 'manual-news', source_id: 1, desc: 'Historic show' });
+    expect(shared()).toEqual(['Custom past', 'Local current']);
+    expect(stored().map(row => row.title)).toEqual(['Twenty days ago', 'Overlapping custom past']);
+    expect(stored()[0]).toMatchObject({ channel_id: 'manual-news', provider_id: 1, desc: 'Historic show' });
     expect(JSON.stringify(stored())).not.toContain('upstream-secret');
-    expect(release).toHaveBeenCalledWith(60);
+    expect(db.prepare('SELECT operation, expires_at FROM provider_locks').get())
+      .toEqual({ operation: 'archive:cooldown', expires_at: now + 60 });
+  });
+
+  it('keeps distinct archives for two streams from the same provider sharing an XML ID and start time', async () => {
+    await refreshProviderArchive(101, 7, async () => true);
+    readBodyWithLimit.mockResolvedValue({ epg_listings: [{ ...archive(), title: encoded('Regional history') }] });
+    await refreshProviderArchive(102, 7, async () => true);
+    expect(stored()).toMatchObject([
+      { provider_id: 1, provider_channel_id: 11, remote_stream_id: 789, channel_id: 'news', title: 'Twenty days ago' },
+      { provider_id: 1, provider_channel_id: 12, remote_stream_id: 790, channel_id: 'news', title: 'Regional history' },
+    ]);
+    expect(shared()).toEqual([]);
+    expect(epg.prepare('SELECT * FROM epg_channels').all()).toEqual([]);
   });
 
   it.each(['hidden', 'revoked', 'other-user', 'archive-disabled'])('does not fetch a %s channel', async scenario => {
-    if (scenario === 'hidden') state.main.exec('UPDATE user_channels SET is_hidden = 1');
-    if (scenario === 'revoked') state.main.exec('UPDATE user_channels SET authorization_revoked = 1');
-    if (scenario === 'archive-disabled') state.main.exec('UPDATE provider_channels SET tv_archive = 0');
+    if (scenario === 'hidden') db.exec('UPDATE user_channels SET is_hidden = 1');
+    if (scenario === 'revoked') db.exec('UPDATE user_channels SET authorization_revoked = 1');
+    if (scenario === 'archive-disabled') db.exec('UPDATE provider_channels SET tv_archive = 0');
 
     await refreshProviderArchive(101, scenario === 'other-user' ? 8 : 7, async () => true);
 
@@ -96,14 +104,36 @@ describe('lazy provider archive backfill', () => {
     expect(stored()).toEqual([]);
   });
 
-  it('rechecks authorization after the provider responds and discards a revoked result', async () => {
+  it('discards a result when another worker revokes access just before the write transaction', async () => {
+    const opening = vi.spyOn(dbModule, 'openDbConnection').mockImplementationOnce(options => {
+      db.exec('UPDATE user_channels SET authorization_revoked = 1');
+      return openDbConnection(options);
+    });
+    try {
+      expect(await refreshProviderArchive(101, 7, async () => true)).toBe(false);
+      expect(stored()).toEqual([]);
+    } finally {
+      opening.mockRestore();
+    }
+  });
+
+  it.each(['clear', 'expired', 'replaced'])('discards a pending response after its archive lease is lost (%s)', async reason => {
+    let downloadFinished = false;
     readBodyWithLimit.mockImplementation(async () => {
-      state.main.exec('UPDATE user_channels SET authorization_revoked = 1');
+      if (reason === 'clear') clearEpgData();
+      if (reason === 'expired') db.exec('UPDATE provider_locks SET expires_at = 0');
+      if (reason === 'replaced') db.exec("UPDATE provider_locks SET owner_token = 'another-worker'");
+      downloadFinished = true;
       return { epg_listings: [archive()] };
     });
 
-    expect(await refreshProviderArchive(101, 7, async () => true)).toBe(false);
+    expect(await refreshProviderArchive(101, 7, async () => true)).toBe(true);
+    expect(downloadFinished).toBe(true);
     expect(stored()).toEqual([]);
+    expect(epg.prepare('SELECT * FROM epg_channels').all()).toEqual([]);
+    if (reason === 'replaced') {
+      expect(db.prepare('SELECT owner_token FROM provider_locks').get()).toEqual({ owner_token: 'another-worker' });
+    }
   });
 
   it('ignores expired, incomplete and invalid upstream rows', async () => {
@@ -138,12 +168,12 @@ describe('lazy provider archive backfill', () => {
 
   it('preserves Unicode prose and valid language tags while retaining only policy-approved public links', async () => {
     readBodyWithLimit.mockResolvedValue({ epg_listings: [{ ...archive(),
-      title: encoded('Über die Welt – 東京'), description: encoded('Café für alle 🎬 https://www.imdb.com/title/tt123/'), lang: encoded('de-DE'),
+      title: encoded('Über die Welt – 東京'), description: encoded('Café für alle \u{1F3AC} https://www.imdb.com/title/tt123/'), lang: encoded('de-DE'),
     }] });
 
     await refreshProviderArchive(101, 7, async () => true);
 
-    expect(stored()[0]).toMatchObject({ title: 'Über die Welt – 東京', desc: 'Café für alle 🎬 https://www.imdb.com/title/tt123/', lang: 'de-DE' });
+    expect(stored()[0]).toMatchObject({ title: 'Über die Welt – 東京', desc: 'Café für alle \u{1F3AC} https://www.imdb.com/title/tt123/', lang: 'de-DE' });
   });
 
   it('deduplicates simultaneous lookups and honors the shared cooldown lock', async () => {
@@ -155,23 +185,26 @@ describe('lazy provider archive backfill', () => {
     resolveBody({ epg_listings: [archive()] });
     await Promise.all([first, second]);
     expect(fetchSafe).toHaveBeenCalledTimes(1);
-    acquireLock.mockReturnValue(null);
+    clearEpgData();
+    expect(stored()).toEqual([]);
 
     expect(await refreshProviderArchive(101, 7, async () => true)).toBe(true);
     expect(fetchSafe).toHaveBeenCalledTimes(1);
   });
 
   it('keeps available local history when a bounded provider lookup fails', async () => {
-    state.epg.prepare("INSERT INTO epg_channels VALUES ('news', 'News', '', 'provider', 1, ?)").run(now);
-    state.epg.prepare("INSERT INTO epg_programs VALUES ('news', 'provider', 1, ?, ?, 'Available local', '', '')").run(now - 7200, now - 3600);
+    epg.prepare("INSERT INTO epg_channels VALUES ('news', 'News', '', 'provider', 1, ?)").run(now);
+    epg.prepare(`INSERT INTO epg_programs (channel_id, source_type, source_id, start, stop, title)
+      VALUES ('news', 'provider', 1, ?, ?, 'Available local')`).run(now - 7200, now - 3600);
     fetchSafe.mockRejectedValue(new Error('https://provider.invalid?password=upstream-secret'));
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     expect(await refreshProviderArchive(101, 7, async () => true)).toBe(true);
 
-    expect(stored().map(row => row.title)).toEqual(['Available local']);
+    expect(shared()).toEqual(['Available local']);
     expect(JSON.stringify(warning.mock.calls)).not.toContain('upstream-secret');
-    expect(release).toHaveBeenCalledWith(60);
+    expect(db.prepare('SELECT operation, expires_at FROM provider_locks').get())
+      .toEqual({ operation: 'archive:cooldown', expires_at: now + 60 });
     warning.mockRestore();
   });
 });

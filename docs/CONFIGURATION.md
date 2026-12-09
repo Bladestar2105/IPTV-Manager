@@ -18,6 +18,12 @@ never have to infer a typo from the symptom.
   `production`.
 - `DATA_DIR`: Directory for runtime databases, secrets, uploads, and cache.
   Defaults to the repository root in local runs. Docker sets `DATA_DIR=/data`.
+- `FFMPEG_BIN`: Path to the FFmpeg executable. Docker uses `/usr/bin/ffmpeg`
+  from Alpine's package repositories. Bare-metal installs default to `ffmpeg`
+  on `PATH`. The Debian/Ubuntu installer and updater install the latest FFmpeg
+  package available from the system's configured repositories. Set `FFMPEG_BIN`
+  to use a specific installed executable. An installation updated with an older
+  updater can temporarily use the bundled fallback until system FFmpeg is installed.
 - `JWT_EXPIRES_IN`: Admin JWT lifetime. Defaults to `30d`.
 - `BCRYPT_ROUNDS`: Bcrypt cost factor. Defaults to `10`, minimum `4`, maximum
   `31` — bcrypt's own bounds, which it otherwise applies silently. A value
@@ -47,8 +53,9 @@ This applies to Docker/Compose/Portainer, bare-metal/systemd, Proxmox and manual
 SQLite retains file-backed sort/import temporary storage independent of broken
 `/tmp` or `/var/tmp` paths. An explicit `SQLITE_TMPDIR` overrides the default;
 its parent must be writable by the runtime user. Startup stops before opening
-SQLite if the directory cannot be used. Do not include `sqlite-tmp` in backups
-or source/build archives.
+SQLite if the directory cannot be used. XMLTV downloads also use this directory
+to prepare response files, which occupy disk space until their downloads finish.
+Do not include `sqlite-tmp` in backups or source/build archives.
 
 Every SQLite connection in the process is opened through
 `src/database/sqliteConnection.js` so the lock behavior is identical in the
@@ -274,10 +281,20 @@ require a list refresh if it ignores HTTP cache directives.
   `AUTH_RATE_LIMIT_WINDOW_MS`. Defaults to `100`.
 - `AUTH_RATE_LIMIT_WINDOW_MS`: Authentication-sensitive rate limit window in
   milliseconds. Defaults to `900000` (15 minutes).
+  Invalid passwords and incorrect second-factor codes also count toward the
+  shared Web UI IP-block threshold.
 - `CLIENT_LOG_RATE_LIMIT_MAX`: Maximum unauthenticated client log submissions
   per IP within `CLIENT_LOG_RATE_LIMIT_WINDOW_MS`. Defaults to `120`.
 - `CLIENT_LOG_RATE_LIMIT_WINDOW_MS`: Client log rate limit window in
   milliseconds. Defaults to `3600000` (1 hour).
+
+The API, authentication and client-log limits each use their own counter per
+IP, shared across every worker of an IPTV-Manager instance. Counters live in
+the primary process and survive worker replacement. Each server instance has
+its own counters, which reset when that instance restarts.
+Requests subject to a limit fail if the worker cannot obtain a counter from
+the primary process.
+
 - `HTTP_MAX_REQUEST_MS`: Upper bound for the wait for response headers of one
   outgoing request through the SSRF-safe fetch path, across the whole redirect
   chain. Defaults to `600000` (10 minutes), minimum `1000`. The per-call
@@ -477,13 +494,14 @@ not disable TLS certificate validation globally or for stream proxy requests.
 
 ## Logging
 
-Every line carries the emitting process id (`[<timestamp>] [w<pid>] ...`). The
-cluster interleaves the output of one primary and one worker per CPU in a single
-stream, so without it two adjacent lines cannot be attributed to a run or to two
-workers competing for the same lock. SQLite failures additionally carry the
-error code (`database is locked [SQLITE_BUSY]`), because the same message is
-produced by a writer that waited out its busy timeout and by a deferred
-transaction whose read snapshot went stale.
+Application console lines use `[<timestamp>] [w<pid>] <icon> <level> <message>`.
+Each icon is paired with a level label (`LOG`, `INFO`, `WARN`, `ERROR`, or
+`DEBUG`) in plain UTF-8. The process ID identifies the worker or primary
+process when their output is interleaved. HTTP access logs use their own
+request format. SQLite failures additionally carry the error code
+(`database is locked [SQLITE_BUSY]`), because the same message is produced by a
+writer that waited out its busy timeout and by a deferred transaction whose
+read snapshot went stale.
 
 The Compose file configures `json-file` log rotation (`max-size: 20m`,
 `max-file: 5`). Without it Docker keeps one unbounded file, and a past incident
@@ -491,13 +509,20 @@ can no longer be reconstructed once it has been truncated or lost.
 
 ## Docker Notes
 
-The Docker image builds on Node.js 24 Alpine and uses `/data` for mutable
+The Docker image builds on Node.js 24 with Alpine 3.24 and uses `/data` for mutable
 runtime files and `/app` for application code and dependencies. The entrypoint
 may recursively fix ownership of `/data` for older root-owned volumes, but it
 must not recursively chown `/app` because `/app/node_modules` can be large and
 make startup slow. GeoIP updates are persisted under `/data/geoip` by symlinking
 `/app/node_modules/geoip-lite/data` there at container start, so updated MaxMind
 data survives container recreation.
+
+The Alpine minor version is fixed to retain the tested bubblewrap 0.12 sandbox
+dependency. Bubblewrap 0.13 uses `mount_setattr`, which the current container
+seccomp policy rejects without additional privileges. Base-image upgrades must
+pass the real container sandbox preflight before publication; do not bypass that
+check or grant extra container privileges to make an untested upgrade pass.
+Node.js 24 patch updates remain available within the selected Alpine line.
 
 Keep runtime files out of Git and Docker build context:
 

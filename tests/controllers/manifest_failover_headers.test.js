@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { get } from 'node:http';
 import { upstreamRequestHeaders } from '../../src/utils/clientCookies.js';
 
-const state = vi.hoisted(() => ({ fetchSafe: vi.fn(), createResource: vi.fn(), ffmpeg: vi.fn(), spawn: vi.fn(), channel: {}, episode: {}, headers: {}, meta: {} }));
-vi.mock('fluent-ffmpeg', () => ({ default: state.ffmpeg }));
+const state = vi.hoisted(() => ({ fetchSafe: vi.fn(), createResource: vi.fn(), spawn: vi.fn(), channel: {}, episode: {}, headers: {}, meta: {} }));
 vi.mock('child_process', () => ({ spawn: state.spawn }));
 vi.mock('../../src/database/db.js', () => ({ default: { prepare: () => ({ get: () => null, all: () => [], run: () => ({}) }) } }));
 vi.mock('../../src/services/authService.js', () => ({ getXtreamUser: async () => ({ id: 1 }) }));
@@ -23,7 +23,7 @@ vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
 }));
 
 const controllers = await import('../../src/controllers/streamController.js');
-const { fetchWithBackups, probeTracksWithFfmpeg, sendSubtitleTrack } = await import('../../src/controllers/streamControllerHelpers.js');
+const { fetchWithBackups, parseFfmpegTracks, probeTracksWithFfmpeg, sendSubtitleTrack } = await import('../../src/controllers/streamControllerHelpers.js');
 const manifest = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><Representation id="video"><SegmentTemplate initialization="init.mp4" media="chunk-$Number$.m4s"/></Representation></AdaptationSet></Period></MPD>';
 const response = (url, status = 200) => ({ url, status, ok: status === 200,
   headers: new Headers({ 'content-type': 'application/dash+xml' }), body: Readable.from([manifest]),
@@ -31,6 +31,7 @@ const response = (url, status = 200) => ({ url, status, ok: status === 200,
 
 beforeEach(() => {
   vi.clearAllMocks();
+  state.fetchSafe.mockReset();
   state.channel = { id: 1, user_channel_id: 1, provider_channel_id: 10, remote_stream_id: 99,
     name: 'Channel', stream_type: 'movie', provider_id: 3, provider_url: 'https://primary.example', provider_user: 'u', provider_pass: 'p', mime_type: 'mp4' };
   state.episode = { id: 3, user_channel_id: 1, remote_episode_id: 99, series_name: 'Series',
@@ -77,7 +78,7 @@ it('kills a track probe promptly when its reserved response closes', async () =>
   const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() });
   state.spawn.mockReturnValue(child);
   const res = new EventEmitter();
-  const pending = probeTracksWithFfmpeg('https://primary.example/movie.mp4', {}, res).catch(error => error);
+  const pending = probeTracksWithFfmpeg({ spawn: state.spawn }, res).catch(error => error);
   try {
     res.emit('close');
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
@@ -85,28 +86,87 @@ it('kills a track probe promptly when its reserved response closes', async () =>
   expect(await pending).toHaveProperty('message', 'Media client disconnected');
 });
 
-it.each(['tracks', 'subtitles', 'movie', 'series'])('reopens %s in FFmpeg with final-origin cookies and without provider credentials', async flow => {
+it('preserves MP4 input track indices and codecs through FFmpeg stream mapping', () => {
+  const tracks = parseFfmpegTracks(`
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'media.mp4':
+  Stream #0:0[0x1]: Video: h264, yuv420p
+  Stream #0:1[0x2](eng): Audio: aac (LC), 48000 Hz
+  Stream #0:2[0x3](deu): Audio: aac (LC), 48000 Hz
+  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g), 0 kb/s
+Stream mapping:
+  Stream #0:1 -> #0:0 (aac (native) -> pcm_s16le (native))
+Output #0, null, to 'pipe:':
+  Stream #0:0(eng): Audio: pcm_s16le, 48000 Hz`);
+
+  expect(tracks.audio).toEqual([
+    { index: 1, language: 'eng', codec: 'aac (LC)', label: 'eng - aac (LC)' },
+    { index: 2, language: 'deu', codec: 'aac (LC)', label: 'deu - aac (LC)' },
+  ]);
+  expect(tracks.subtitles).toEqual([
+    { index: 3, language: 'eng', codec: 'mov_text (tx3g)', label: 'eng - mov_text (tx3g)' },
+  ]);
+});
+
+function requestMedia(proxy, url) {
+  const { hostname, port } = new URL(proxy);
+  return new Promise((resolve, reject) => {
+    get({ hostname, port, path: url, headers: { Range: 'bytes=2-5' } }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve({ status: response.statusCode, range: response.headers['content-range'], body: Buffer.concat(chunks).toString() });
+      } catch (error) { reject(error); }
+    }).on('error', reject);
+  });
+}
+
+it.each(['tracks', 'subtitles', 'movie', 'series'])('serves %s through a fixed local FFmpeg relay with Range and scoped cookies', async flow => {
   const finalUrl = 'https://cdn.example/final.mp4';
   const upstream = response(finalUrl);
+  upstream.headers.set('content-type', 'video/mp4');
   upstream.headers.set('set-cookie', 'cdn_session=acquired; Path=/; Secure');
-  state.fetchSafe.mockResolvedValue(upstream);
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn() });
-  state.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('close', 0)); return child; });
-  const inputOptions = vi.fn().mockReturnThis();
-  state.ffmpeg.mockReturnValue({ inputOptions, outputOptions: vi.fn().mockReturnThis(), on: vi.fn().mockReturnThis(), pipe: vi.fn() });
+  const segment = { ...response(finalUrl, 206), ok: true, body: Readable.from(['cdef']), headers: new Headers({
+    'content-type': 'video/mp4', 'content-length': '4', 'content-range': 'bytes 2-5/10', 'accept-ranges': 'bytes',
+  }) };
+  state.fetchSafe.mockResolvedValueOnce(upstream).mockResolvedValueOnce(segment);
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: Readable.from([]), kill: vi.fn() });
+  let relay, unknown;
+  state.spawn.mockImplementation((_binary, args, { env } = {}) => {
+    const url = args[args.indexOf('-i') + 1];
+    if (env?.http_proxy) {
+      unknown = requestMedia(env.http_proxy, 'http://vod.invalid/unknown');
+      relay = unknown.then(() => requestMedia(env.http_proxy, url));
+      relay.then(() => {
+        child.stdout.end();
+        child.emit('close', 0);
+      }, () => {
+        child.stdout.end();
+        child.emit('close', 1);
+      });
+    } else queueMicrotask(() => child.emit('close', 0));
+    return child;
+  });
   const req = { params: { stream_id: '1', episode_id: '1' }, query: flow === 'tracks' ? { tracks: 'true' } : flow === 'subtitles' ? { subtitle_format: 'vtt', subtitle_track: '2' } : { transcode: 'true' }, headers: {}, on: vi.fn() };
-  const res = { setHeader: vi.fn(), sendStatus: vi.fn(), json: vi.fn(), on: vi.fn(), end: vi.fn() };
+  const res = Object.assign(new PassThrough().resume(), {
+    setHeader: vi.fn(), sendStatus: vi.fn(), json: vi.fn(),
+  });
   await controllers[flow === 'series' ? 'proxySeries' : 'proxyMovie'](req, res);
   expect(res.sendStatus).not.toHaveBeenCalled();
-  let args;
-  if (flow === 'tracks' || flow === 'subtitles') args = state.spawn.mock.calls[0][1];
-  else {
-    expect(state.ffmpeg).toHaveBeenCalledWith(finalUrl);
-    args = inputOptions.mock.calls[0][0];
-  }
-  const headerString = args[args.indexOf('-headers') + 1];
-  expect(headerString).toContain('Cookie: cdn_session=acquired');
-  expect(headerString).not.toMatch(/configured-secret|configured-key|session=one/);
+  expect(state.spawn).toHaveBeenCalledOnce();
+  const [, args, { env }] = state.spawn.mock.calls[0];
+  expect(args[args.indexOf('-i') + 1]).toMatch(/^http:\/\/vod\.invalid:80\/[a-z\d_-]+$/i);
+  expect(args.join(' ')).not.toMatch(/cdn\.example|configured-secret|configured-key|session=/);
+  expect(env.http_proxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(await unknown).toMatchObject({ status: 404 });
+  expect(await relay).toEqual({ status: 206, range: 'bytes 2-5/10', body: 'cdef' });
+  expect(state.fetchSafe).toHaveBeenCalledTimes(2);
+  const [target, context] = state.fetchSafe.mock.calls[1];
+  expect(target).toBe(finalUrl);
+  const headers = new Headers(upstreamRequestHeaders(context, target));
+  expect(headers.get('range')).toBe('bytes=2-5');
+  expect(headers.get('cookie')).toBe('cdn_session=acquired');
+  expect(headers.get('authorization')).toBeNull();
+  expect(headers.get('x-api-key')).toBeNull();
 });
 
 describe('manifest failover credential origin', () => {

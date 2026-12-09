@@ -4,13 +4,13 @@ import { startMaintenanceQueue } from './services/maintenanceQueueService.js';
 import './utils/logger.js';
 import cluster from 'cluster';
 import os from 'os';
-import fs from 'fs';
-import ffmpeg from 'fluent-ffmpeg';
-import ffmpegPath from 'ffmpeg-static';
+import { spawnSync } from 'node:child_process';
+import legacyFfmpegPath from 'ffmpeg-static';
 import { createClient } from 'redis';
 import dotenv from 'dotenv';
 
 import app from './app.js';
+import { startClusterRateLimits } from './middleware/security.js';
 import db, { initDb, openLatencyDbConnection } from './database/db.js';
 import epgDb, { initEpgDb } from './database/epgDb.js';
 import { dropOrphanedStagingTables, resetAbandonedEpgImports, startEpgStageMaintenance } from './services/epgImportService.js';
@@ -20,22 +20,23 @@ import { startWalMaintenance } from './services/walMaintenanceService.js';
 import { resolveBudget } from './utils/env.js';
 import { startSSDP } from './services/ssdpService.js';
 import { createDefaultAdmin } from './services/authService.js';
-import { PORT } from './config/constants.js';
+import { FFMPEG_PATH, PORT } from './config/constants.js';
 
 dotenv.config();
 
-// Set ffmpeg path
-ffmpeg.setFfmpegPath(ffmpegPath);
-
-// Validate ffmpeg binary is executable for current runtime user (important for non-root containers)
-try {
-  if (!ffmpegPath) {
-    console.error('FFmpeg binary path is not available. Transcoding features may not work.');
-  } else {
-    fs.accessSync(ffmpegPath, fs.constants.X_OK);
+if (cluster.isPrimary) {
+  const ffmpegCheck = spawnSync(FFMPEG_PATH, ['-version'], { stdio: 'ignore', timeout: 5000 });
+  if (ffmpegCheck.error || ffmpegCheck.status !== 0) {
+    // An older updater can start this release before provisioning system FFmpeg.
+    const legacyCheck = !process.env.FFMPEG_BIN && legacyFfmpegPath &&
+      spawnSync(legacyFfmpegPath, ['-version'], { stdio: 'ignore', timeout: 5000 });
+    if (legacyCheck?.status === 0) {
+      process.env.FFMPEG_BIN = legacyFfmpegPath;
+      console.warn('Using the bundled FFmpeg fallback. Install system FFmpeg to receive package updates.');
+    } else {
+      console.error('FFmpeg is unavailable. Install it on PATH or set FFMPEG_BIN to an executable.');
+    }
   }
-} catch (e) {
-  console.error(`FFmpeg is not executable by current user (${process.getuid?.() ?? 'n/a'}). Transcoding may fail:`, e.message);
 }
 
 // Initialize Stream Manager (Redis or SQLite)
@@ -63,13 +64,13 @@ let redisClient = null;
     // process may share DATA_DIR. Only tables older than EPG_STAGE_STALE_MS are
     // dropped, so a live import is never touched.
     const orphanedStages = dropOrphanedStagingTables(epgDb);
-    if (orphanedStages > 0) console.info(`🧹 Removed ${orphanedStages} orphaned EPG staging table(s)`);
+    if (orphanedStages > 0) console.info(`Removed ${orphanedStages} orphaned EPG staging table(s)`);
 
     // The same crash strands epg_sources.is_updating at 1, and the scheduler
     // selects on `is_updating = 0` — so without this the source silently drops
     // out of every update path for good.
     const revivedSources = resetAbandonedEpgImports(epgDb);
-    if (revivedSources > 0) console.info(`🧹 Re-enabled ${revivedSources} EPG source(s) whose import had died`);
+    if (revivedSources > 0) console.info(`Re-enabled ${revivedSources} EPG source(s) whose import had died`);
 
     // Keep synchronous WAL checkpoint work off the workers that serve streams.
     startWalMaintenance();
@@ -113,6 +114,10 @@ let redisClient = null;
     let schedulerPid = null;
     let shuttingDown = false;
 
+    startClusterRateLimits();
+    cluster.on('fork', worker => {
+      worker.on('error', error => console.error('Worker IPC error:', error.message));
+    });
     for (let i = 0; i < numCPUs; i++) {
       const env = (i === 0) ? { IS_SCHEDULER: 'true' } : {};
       const worker = cluster.fork(env);
@@ -227,7 +232,7 @@ let redisClient = null;
     }
 
     app.listen(PORT, () => {
-      console.info(`✅ IPTV-Manager: http://localhost:${PORT} (Worker ${process.pid})`);
+      console.info(`IPTV-Manager: http://localhost:${PORT} (Worker ${process.pid})`);
     });
   }
 })();

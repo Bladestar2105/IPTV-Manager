@@ -90,4 +90,31 @@ describe('application wiring smoke checks', () => {
     expect(workflow).toMatch(/release-package:\n\s+needs:\n\s+- validate\n\s+- build-docker/);
     expect(workflow).toMatch(/name: Push verified Docker image\n\s+if: github.event_name != 'pull_request'/);
   });
+
+  it('tests with the Ubuntu FFmpeg package before publishing', () => {
+    const workflow = readRepoFile('.github/workflows/package.yml');
+    const validate = workflow.slice(workflow.indexOf('  validate:'), workflow.indexOf('  build-docker:'));
+    expect(validate).toContain('FFMPEG_BIN: /usr/bin/ffmpeg');
+    expect(validate).toMatch(/apt-get install [^\n]*\bffmpeg\b[\s\S]*npm ci/);
+  });
+
+  it('uses the Alpine FFmpeg package before installing production npm dependencies', () => {
+    const dockerfile = readRepoFile('Dockerfile');
+
+    expect(dockerfile).toMatch(/^RUN apk add --no-cache .*\bffmpeg\b/m);
+    expect(dockerfile).toContain('ENV FFMPEG_BIN=/usr/bin/ffmpeg');
+    expect(dockerfile.indexOf('ENV FFMPEG_BIN=/usr/bin/ffmpeg'))
+      .toBeLessThan(dockerfile.indexOf('RUN npm ci --omit=dev'));
+  });
+
+  it('ships language flag icons and plain option labels', () => {
+    const index = readRepoFile('public/index.html');
+    const selector = index.match(/<select id="language-selector"[^>]*>([\s\S]*?)<\/select>/u)?.[1];
+    expect(selector).toBeDefined();
+    expect(selector).not.toMatch(/\p{Regional_Indicator}/u);
+    for (const country of ['gb', 'de', 'fr', 'gr']) {
+      expect(selector).toContain(`data-flag="flags/${country}.svg"`);
+      expect(readRepoFile(`public/flags/${country}.svg`)).toContain('<svg');
+    }
+  });
 });

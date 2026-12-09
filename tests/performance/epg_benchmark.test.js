@@ -1,18 +1,7 @@
-
-import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from 'vitest';
-import path from 'path';
-import fs from 'fs';
+import { describe, it, vi } from 'vitest';
 import { Readable } from 'stream';
 
-// Mock constants
-vi.mock('../../src/config/constants.js', async () => {
-  const path = await import('path');
-  return {
-    DATA_DIR: path.resolve('temp_bench_epg'),
-    EPG_DB_PATH: path.resolve('temp_bench_epg/epg.db')
-  };
-});
-
+// Use the isolated Vitest data directory for any keys created by guide imports.
 // Mock network
 vi.mock('../../src/utils/network.js', async importOriginal => ({
   ...(await importOriginal()),

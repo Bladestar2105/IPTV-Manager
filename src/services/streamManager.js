@@ -159,9 +159,9 @@ class StreamManager {
     this.redis = redisClient;
     this.redisControlReady = this.redis?.duplicate ? this.startRedisControl() : Promise.resolve();
     if (this.redis) {
-      console.info(`⚡ StreamManager using Redis (Worker ${this.pid})`);
+      console.info(`StreamManager using Redis (Worker ${this.pid})`);
     } else {
-      console.info(`💾 StreamManager using SQLite (Worker ${this.pid})`);
+      console.info(`StreamManager using SQLite (Worker ${this.pid})`);
       if (this.db) {
         try {
           this.stmtAdd = this.db.prepare(`

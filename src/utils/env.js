@@ -57,8 +57,8 @@ export function resolveBudget(raw, fallback, min = 1, max = Number.MAX_SAFE_INTE
   if (!INTEGER.test(text)) {
     if (name) {
       warnOnce(NEGATIVE.test(text)
-        ? `⚠️ ${name}="${shown}" is negative; using ${fallback}`
-        : `⚠️ ${name}="${shown}" is not a plain integer (no unit suffixes); using ${fallback}`,
+        ? `${name}="${shown}" is negative; using ${fallback}`
+        : `${name}="${shown}" is not a plain integer (no unit suffixes); using ${fallback}`,
       `${name}:${raw}`);
     }
     return fallback;
@@ -66,7 +66,7 @@ export function resolveBudget(raw, fallback, min = 1, max = Number.MAX_SAFE_INTE
 
   const parsed = Number.parseInt(text, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) {
-    if (name) warnOnce(`⚠️ ${name}="${shown}" is not a positive integer; using ${fallback}`, `${name}:${raw}`);
+    if (name) warnOnce(`${name}="${shown}" is not a positive integer; using ${fallback}`, `${name}:${raw}`);
     return fallback;
   }
 
@@ -75,7 +75,7 @@ export function resolveBudget(raw, fallback, min = 1, max = Number.MAX_SAFE_INTE
     // What the operator typed, not the re-parsed number: echoing `parsed` turns
     // 99999999999999999999 into 100000000000000000000, a value that appears
     // nowhere in their configuration.
-    warnOnce(`⚠️ ${name}="${shown}" is outside the supported range (${min}–${max}); using ${resolved}`,
+    warnOnce(`${name}="${shown}" is outside the supported range (${min}–${max}); using ${resolved}`,
       `${name}:${raw}`);
   }
   return resolved;

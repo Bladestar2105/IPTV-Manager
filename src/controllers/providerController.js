@@ -5,6 +5,7 @@ import { isSafeUrl, redactUrl, providerSourceKey } from '../utils/helpers.js';
 import { enqueueMaintenanceJobs, listMaintenanceJobs } from '../services/maintenanceQueueService.js';
 import { performSync, checkProviderExpiry, deleteAllProviderChannels } from '../services/syncService.js';
 import { acquireProviderLock, describeLockConflict } from '../services/providerLockService.js';
+import { removeProviderGuide, withGuideWrite } from '../services/epgCleanupService.js';
 import { immediateTransaction } from '../database/sqliteWrites.js';
 import { updateProviderEpg } from '../services/epgService.js';
 import { clearChannelsCache } from '../services/cacheService.js';
@@ -501,9 +502,9 @@ export const deleteProvider = (req, res) => {
     return res.status(409).json({ error: `${describeLockConflict(id)}; try again once it finished` });
   }
   try {
-    const providerRow = db.prepare('SELECT url FROM providers WHERE id = ?').get(id);
-
-    immediateTransaction(db, () => {
+    withGuideWrite(db => {
+      const providerRow = db.prepare('SELECT url FROM providers WHERE id = ?').get(id);
+      removeProviderGuide(db, id);
       deleteAllProviderChannels(db, id);
 
       db.prepare('DELETE FROM sync_configs WHERE provider_id = ?').run(id);
@@ -524,12 +525,12 @@ export const deleteProvider = (req, res) => {
           db.prepare('DELETE FROM provider_series_state WHERE source_key = ?').run(sourceKey);
         }
       }
-    })();
+    });
 
     clearChannelsCache(undefined, { epg: true });
     res.json({success: true});
   } catch (e) {
-    res.status(500).json({error: e.message});
+    res.status(e.status || 500).json({error: e.message});
   } finally {
     lock.release();
   }

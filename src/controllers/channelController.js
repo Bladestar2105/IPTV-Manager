@@ -1,3 +1,4 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
 import { createClientResourceUrl, createChannelIconUrl, rewriteClientMetadata } from '../services/clientResourceService.js';
 import { clearChannelsCache } from '../services/cacheService.js';
 import db from '../database/db.js';
@@ -22,7 +23,7 @@ function parseUniquePositiveIds(values) {
   return ids;
 }
 
-function bulkOperationError(status, message) {
+function listOperationError(status, message) {
   const error = new Error(message);
   error.status = status;
   return error;
@@ -76,26 +77,38 @@ export const updateUserCategory = (req, res) => {
   }
 };
 
-export const deleteUserCategory = (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    const cat = db.prepare('SELECT user_id FROM user_categories WHERE id = ?').get(id);
-    if (!cat) return res.status(404).json({error: 'Category not found'});
-    if (!req.user.is_admin && cat.user_id !== req.user.id) {
-        return res.status(403).json({error: 'Access denied'});
+function deleteCategories(req, categoryIds, bulk) {
+  const placeholders = Array(categoryIds.length).fill('?').join(',');
+  const missingStatus = bulk ? 400 : 404;
+  const owners = immediateTransaction(db, () => {
+    const categories = db.prepare(`SELECT user_id FROM user_categories WHERE id IN (${placeholders})`).all(...categoryIds);
+    if (categories.length !== categoryIds.length) throw listOperationError(missingStatus, 'Category not found');
+    if (!req.user.is_admin && categories.some(category => category.user_id !== req.user.id)) {
+      throw listOperationError(403, 'Access denied');
     }
 
-    db.prepare('DELETE FROM user_channels WHERE user_category_id = ?').run(id);
-    db.prepare('UPDATE category_mappings SET user_category_id = NULL, auto_created = 0 WHERE user_category_id = ?').run(id);
-    db.prepare('DELETE FROM user_categories WHERE id = ?').run(id);
+    db.prepare(`DELETE FROM user_channels WHERE user_category_id IN (${placeholders})`).run(...categoryIds);
+    db.prepare(`UPDATE category_mappings SET user_category_id = NULL, auto_created = 0 WHERE user_category_id IN (${placeholders})`).run(...categoryIds);
+    const deleted = db.prepare(`DELETE FROM user_categories WHERE id IN (${placeholders})`).run(...categoryIds).changes;
+    if (deleted !== categoryIds.length) throw listOperationError(missingStatus, 'Category not found');
 
-    db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'category_deleted', `User ${req.user.username} deleted category ${id}`, Math.floor(Date.now() / 1000));
+    const action = bulk ? 'category_bulk_deleted' : 'category_deleted';
+    const details = bulk ? `bulk deleted ${deleted} categories` : `deleted category ${categoryIds[0]}`;
+    db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)')
+      .run(req.ip, action, `User ${req.user.username} ${details}`, Math.floor(Date.now() / 1000));
+    return new Set(categories.map(category => category.user_id));
+  })();
 
-    clearChannelsCache(cat.user_id);
+  owners.forEach(userId => clearChannelsCache(userId));
+}
+
+export const deleteUserCategory = (req, res) => {
+  try {
+    deleteCategories(req, [Number(req.params.id)], false);
     res.json({success: true});
   } catch (e) {
-    console.error('Delete category error:', e);
-    res.status(500).json({error: e.message});
+    if (!e.status) console.error('Delete category error:', e);
+    res.status(e.status || 500).json({error: e.message});
   }
 };
 
@@ -107,28 +120,8 @@ export const bulkDeleteUserCategories = (req, res) => {
 
     const categoryIds = parseUniquePositiveIds(ids);
     if (!categoryIds) return res.status(400).json({error: 'Invalid ids'});
-    const placeholders = Array(categoryIds.length).fill('?').join(',');
-    const result = immediateTransaction(db, () => {
-      const categories = db.prepare(`SELECT id, user_id FROM user_categories WHERE id IN (${placeholders})`).all(...categoryIds);
-      if (categories.length !== categoryIds.length) throw bulkOperationError(400, 'Category not found');
-      if (!req.user.is_admin && categories.some(category => category.user_id !== req.user.id)) {
-        throw bulkOperationError(403, 'Access denied');
-      }
-
-      db.prepare(`DELETE FROM user_channels WHERE user_category_id IN (${placeholders})`).run(...categoryIds);
-      db.prepare(`UPDATE category_mappings SET user_category_id = NULL, auto_created = 0 WHERE user_category_id IN (${placeholders})`).run(...categoryIds);
-      const deleted = db.prepare(`DELETE FROM user_categories WHERE id IN (${placeholders})`).run(...categoryIds).changes;
-      if (deleted !== categoryIds.length) throw bulkOperationError(400, 'Category not found');
-
-      db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(req.ip, 'category_bulk_deleted', `User ${req.user.username} bulk deleted ${deleted} categories`, Math.floor(Date.now() / 1000));
-      return {
-        userIdsToClear: [...new Set(categories.map(category => category.user_id))],
-        deleted
-      };
-    })();
-
-    result.userIdsToClear.forEach(uId => clearChannelsCache(uId));
-    res.json({success: true, deleted: result.deleted});
+    deleteCategories(req, categoryIds, true);
+    res.json({success: true, deleted: categoryIds.length});
   } catch (e) { res.status(e.status || 500).json({error: e.message}); }
 };
 
@@ -240,6 +233,10 @@ export const getCategoryChannels = (req, res) => {
       const { resource_base_url: baseUrl, ...values } = ch;
       let item = values;
       delete item.logo;
+      if (!req.user.is_admin) {
+        item.epg_channel_id = publicEpgId(item.epg_channel_id);
+        item.manual_epg_id = publicEpgId(item.manual_epg_id);
+      }
       if (!req.user.is_admin && Number(req.user.provider_access) !== 1) {
         for (const key of ['metadata', 'stream_url', 'direct_source', 'original_url', 'http_headers', 'drm']) delete item[key];
         item = rewriteClientMetadata(req, req.user, item, '', { baseUrl, channelId: ch.user_channel_id, providerId: ch.provider_id });
@@ -357,9 +354,9 @@ export const bulkDeleteUserChannels = (req, res) => {
           JOIN user_categories cat ON cat.id = uc.user_category_id
           WHERE uc.id IN (${placeholders})
       `).all(...channelIds);
-      if (channels.length !== channelIds.length) throw bulkOperationError(400, 'Channel not found');
+      if (channels.length !== channelIds.length) throw listOperationError(400, 'Channel not found');
       if (!req.user.is_admin && channels.some(channel => channel.user_id !== req.user.id)) {
-        throw bulkOperationError(403, 'Access denied');
+        throw listOperationError(403, 'Access denied');
       }
 
       const deleted = db.prepare(

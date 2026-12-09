@@ -26,10 +26,19 @@ export class ChannelMatcherBase {
     this.numbersIndex = new Map();
 
     // Optimization: O(1) lookup for explicit tvg-id matches
+    this.exactEpgIdIndex = new Map();
     this.epgIdIndex = new Map();
     for (const c of this.epgChannels) {
         if (c.id) {
-            this.epgIdIndex.set(c.id.toLowerCase(), c);
+            this.exactEpgIdIndex.set(c.id, c);
+            const lowerId = c.id.toLowerCase();
+            const existing = this.epgIdIndex.get(lowerId);
+            // A null entry preserves ambiguity even when another source repeats one spelling.
+            if (!this.epgIdIndex.has(lowerId) || existing?.id === c.id) {
+                this.epgIdIndex.set(lowerId, c);
+            } else {
+                this.epgIdIndex.set(lowerId, null);
+            }
         }
     }
 

@@ -4,7 +4,6 @@ import { createClientResourceUrl } from '../services/clientResourceService.js';
 import { isClientManifest, rewriteHlsManifest, rewriteDashManifest } from '../utils/clientManifests.js';
 import { readBodyWithLimit } from '../utils/network.js';
 import { resolveBudget } from '../utils/env.js';
-import ffmpeg from 'fluent-ffmpeg';
 import streamManager from '../services/streamManager.js';
 import { getXtreamUser } from '../services/authService.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
@@ -16,10 +15,8 @@ import {
   attachStreamHeartbeat,
   buildBackupUrls,
   buildStreamHeaders,
-  buildVodOutputOptions,
   createSafeCleanup,
   fetchWithBackups,
-  ffmpegUpstreamHeaders,
   getChannel,
   getSeriesEpisode,
   hasSelectedVodTracks,
@@ -28,6 +25,7 @@ import {
   reserveProviderSession,
   sendSubtitleTrack,
   sendTrackInfo,
+  sendVodTranscode,
   sendPlaybackDocument,
   preparePlaybackMedia,
   shareGuestAllowed
@@ -89,7 +87,7 @@ export const proxyMovie = async (req, res) => {
       attachResponseCleanup(req, res, cleanup);
       try {
         if (req.query.subtitle_format === 'vtt') await sendSubtitleTrack(res, remoteUrl, backupStreamUrls, headers, req);
-        else await sendTrackInfo(res, remoteUrl, backupStreamUrls, headers);
+        else await sendTrackInfo(res, remoteUrl, backupStreamUrls, headers, req);
       } finally { await cleanup(); }
       return;
     }
@@ -97,53 +95,9 @@ export const proxyMovie = async (req, res) => {
     recordStreamStat(channel.provider_channel_id, 'Movie');
 
     if (shouldTranscode) {
-        const transcodeHeaders = { ...headers };
-        delete transcodeHeaders['Range'];
-
-        try {
-            const result = await fetchWithBackups(remoteUrl, backupStreamUrls, {
-                headers: transcodeHeaders,
-                redirect: 'follow'
-            }, { req, res });
-            const successfulUrl = result.response.url || result.successfulUrl || remoteUrl;
-
-            // Close the probe response before FFmpeg opens its own upstream connection.
-            try { if (result.response && result.response.body && !result.response.body.destroyed) result.response.body.destroy(); } catch {}
-
-            // Native URL input lets FFmpeg seek while probing container metadata.
-            const headerStr = Object.entries(ffmpegUpstreamHeaders(result, transcodeHeaders, remoteUrl)).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
-
-            res.setHeader('Content-Type', 'video/mp4');
-            res.setHeader('Connection', 'keep-alive');
-
-            const command = ffmpeg(successfulUrl)
-              .inputOptions([
-                '-headers', headerStr
-              ])
-              .outputOptions(buildVodOutputOptions(req))
-              .on('error', (err) => {
-                if (err.message && !err.message.includes('Output stream closed') && !err.message.includes('SIGKILL')) {
-                   console.error('FFmpeg VOD error:', err.message);
-                }
-                cleanup();
-              })
-              .on('end', cleanup)
-              .on('progress', () => streamManager.touch(connectionId));
-
-            command.pipe(res, { end: true });
-
-            attachResponseCleanup(req, res, () => {
-                try { command.kill('SIGKILL'); } catch {}
-                cleanup();
-            });
-            return;
-
-        } catch(e) {
-            console.error('VOD Transcode error:', e);
-            streamManager.localStreams.delete(connectionId);
-            streamManager.remove(connectionId);
-            return res.sendStatus(500);
-        }
+      await sendVodTranscode(req, res, remoteUrl, backupStreamUrls, headers, connectionId);
+      await cleanup();
+      return;
     }
 
     if (req.headers.range) {
@@ -209,7 +163,7 @@ export const proxyMovie = async (req, res) => {
 
   } catch (e) {
     console.error('Movie proxy setup error:', e.message);
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
         streamManager.localStreams.delete(connectionId);
         cleanup();
         return res.sendStatus(500);
@@ -264,59 +218,15 @@ export const proxySeries = async (req, res) => {
       attachResponseCleanup(req, res, cleanup);
       try {
         if (req.query.subtitle_format === 'vtt') await sendSubtitleTrack(res, remoteUrl, backupStreamUrls, headers, req);
-        else await sendTrackInfo(res, remoteUrl, backupStreamUrls, headers);
+        else await sendTrackInfo(res, remoteUrl, backupStreamUrls, headers, req);
       } finally { await cleanup(); }
       return;
     }
 
     if (shouldTranscode) {
-        const transcodeHeaders = { ...headers };
-        delete transcodeHeaders['Range'];
-
-        try {
-            const result = await fetchWithBackups(remoteUrl, backupStreamUrls, {
-                headers: transcodeHeaders,
-                redirect: 'follow'
-            }, { req, res });
-            const successfulUrl = result.response.url || result.successfulUrl || remoteUrl;
-
-            // Close the probe response before FFmpeg opens its own upstream connection.
-            try { if (result.response && result.response.body && !result.response.body.destroyed) result.response.body.destroy(); } catch {}
-
-            // Native URL input lets FFmpeg seek while probing container metadata.
-            const headerStr = Object.entries(ffmpegUpstreamHeaders(result, transcodeHeaders, remoteUrl)).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n';
-
-            res.setHeader('Content-Type', 'video/mp4');
-            res.setHeader('Connection', 'keep-alive');
-
-            const command = ffmpeg(successfulUrl)
-              .inputOptions([
-                '-headers', headerStr
-              ])
-              .outputOptions(buildVodOutputOptions(req))
-              .on('error', (err) => {
-                if (err.message && !err.message.includes('Output stream closed') && !err.message.includes('SIGKILL')) {
-                   console.error('FFmpeg Series error:', err.message);
-                }
-                cleanup();
-              })
-              .on('end', cleanup)
-              .on('progress', () => streamManager.touch(connectionId));
-
-            command.pipe(res, { end: true });
-
-            attachResponseCleanup(req, res, () => {
-                try { command.kill('SIGKILL'); } catch {}
-                cleanup();
-            });
-            return;
-
-        } catch(e) {
-            console.error('Series Transcode error:', e);
-            streamManager.localStreams.delete(connectionId);
-            streamManager.remove(connectionId);
-            return res.sendStatus(500);
-        }
+      await sendVodTranscode(req, res, remoteUrl, backupStreamUrls, headers, connectionId);
+      await cleanup();
+      return;
     }
 
     if (req.headers.range) {
@@ -381,7 +291,7 @@ export const proxySeries = async (req, res) => {
 
   } catch(e) {
     console.error('Series proxy setup error:', e.message);
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
         streamManager.localStreams.delete(connectionId);
         cleanup();
         return res.sendStatus(500);

@@ -14,6 +14,8 @@ vi.mock('../../src/services/geoIpService.js', () => ({ isIpAllowedForUser: () =>
 import db, { initDb } from '../../src/database/db.js';
 import epgDb, { initEpgDb } from '../../src/database/epgDb.js';
 import { getCategoryChannels } from '../../src/controllers/channelController.js';
+import { getEpgChannels, manualMapping, suggestMapping } from '../../src/controllers/epgController.js';
+import { getProviderChannels } from '../../src/controllers/providerCatalogController.js';
 import { resolveClientResource } from '../../src/services/clientResourceService.js';
 
 const req = user => ({ user, protocol: 'https', get: key => key === 'host' ? 'manager.test' : undefined,
@@ -27,7 +29,7 @@ function category(user) {
 beforeAll(() => { initDb(true); initEpgDb(); });
 beforeEach(() => {
   db.pragma('foreign_keys = OFF');
-  for (const table of ['user_channels', 'user_categories', 'provider_channels', 'providers', 'epg_sources', 'users', 'admin_users']) db.prepare(`DELETE FROM ${table}`).run();
+  for (const table of ['epg_channel_mappings', 'user_channels', 'user_categories', 'provider_channels', 'providers', 'epg_sources', 'users', 'admin_users']) db.prepare(`DELETE FROM ${table}`).run();
   epgDb.prepare('DELETE FROM epg_channels').run();
   db.pragma('foreign_keys = ON');
   db.prepare("INSERT INTO users(id, username, password, is_active) VALUES(7, 'owner', 'unused', 1), (8, 'other', 'unused', 1)").run();
@@ -38,6 +40,43 @@ beforeEach(() => {
   db.prepare('INSERT INTO user_channels(id, user_category_id, provider_channel_id) VALUES(1, 1, 1)').run();
 });
 afterAll(() => { db.close(); epgDb.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+it('round-trips an opaque guide ID through restricted catalog, suggestions and manual mapping', async () => {
+  const request = req({ id: 7, is_admin: false, provider_access: 0 });
+  const response = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+  const id = 'https://guide.example/id?token=private';
+  db.prepare("INSERT INTO epg_sources (id, name, url) VALUES (10, 'Guide', 'https://guide.example')").run();
+  epgDb.prepare("INSERT INTO epg_channels (id, name, source_type, source_id) VALUES (?, 'News', 'custom', 10)").run(id);
+  db.prepare('UPDATE provider_channels SET epg_channel_id = ? WHERE id = 1').run(id);
+  await getEpgChannels(request, response);
+  const alias = response.json.mock.lastCall[0][0].id;
+  expect(alias).toMatch(/^mgr-epg-[0-9a-f]{64}$/);
+  getProviderChannels({ ...request, params: { id: 1 } }, response);
+  expect(response.json.mock.lastCall[0][0].epg_channel_id).toBe(alias);
+  await suggestMapping({ ...request, body: { channel_name: 'Unrelated', epg_id: alias } }, response);
+  const suggestions = response.json.mock.lastCall[0].suggestions;
+  expect(suggestions[0]).toMatchObject({ method: 'exact_tvg_id', epgChannel: { id: alias } });
+  expect(JSON.stringify(suggestions)).not.toContain('private');
+  const map = epg_channel_id => manualMapping({ ...request, body: { provider_channel_id: 1, epg_channel_id } }, response);
+  db.prepare("UPDATE provider_channels SET epg_channel_id = '//guide.example/native' WHERE id = 1").run();
+  const nativeAlias = category(request.user).epg_channel_id;
+  await map(alias);
+  expect(response.json.mock.lastCall[0]).toEqual({ success: true });
+  expect(category(request.user)).toMatchObject({ epg_channel_id: nativeAlias, manual_epg_id: alias });
+
+  // Both IDs remain editable while a feed is missing or being rebuilt.
+  epgDb.prepare('DELETE FROM epg_channels WHERE id = ?').run(id);
+  await map(alias);
+  expect(response.json.mock.lastCall[0]).toEqual({ success: true });
+  await map(nativeAlias);
+  expect(response.json.mock.lastCall[0]).toEqual({ success: true });
+  await map(alias);
+  expect(response.status).toHaveBeenLastCalledWith(400);
+  await map('mgr-epg-' + '0'.repeat(64));
+  expect(response.status).toHaveBeenLastCalledWith(400);
+  expect(db.prepare('SELECT epg_channel_id FROM epg_channel_mappings WHERE provider_channel_id = 1').get().epg_channel_id).toBe('//guide.example/native');
+  expect(db.prepare("SELECT details FROM security_logs WHERE action = 'epg_mapped' ORDER BY id DESC LIMIT 1").get().details).not.toContain('private');
+});
 
 it('revokes old category metadata and artwork when the channel changes provider pool', async () => {
   const user = { id: 7, is_admin: false, provider_access: 0 };

@@ -15,7 +15,9 @@ const { default: epgDb, initEpgDb } = await import('../../src/database/epgDb.js'
 const { authCache, tokenCache } = await import('../../src/services/authService.js');
 const { encrypt } = await import('../../src/utils/crypto.js');
 const { playerApi } = await import('../../src/controllers/xtreamPlayerApiController.js');
+const { xmltv } = await import('../../src/controllers/xtreamController.js');
 const app = express();
+app.get('/xmltv.php', xmltv);
 app.get('/player_api.php', playerApi);
 
 describe('archive lookup request authority', () => {
@@ -31,7 +33,7 @@ describe('archive lookup request authority', () => {
     db.exec(`DELETE FROM shared_links; DELETE FROM temporary_tokens; DELETE FROM user_channels;
       DELETE FROM user_categories; DELETE FROM provider_channels; DELETE FROM providers;
       DELETE FROM users; DELETE FROM provider_locks;`);
-    epgDb.exec('DELETE FROM epg_programs; DELETE FROM epg_channels;');
+    epgDb.exec('DELETE FROM epg_archive_programs; DELETE FROM epg_programs; DELETE FROM epg_channels;');
     userId = Number(db.prepare('INSERT INTO users (username, password, provider_access) VALUES (?, ?, 0)')
       .run(credentials.username, encrypt(credentials.password)).lastInsertRowid);
     const providerId = Number(db.prepare('INSERT INTO providers (name, url, username, password, user_id) VALUES (?, ?, ?, ?, ?)')
@@ -84,7 +86,33 @@ describe('archive lookup request authority', () => {
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ epg_listings: [] });
       expect(epgDb.prepare('SELECT COUNT(*) AS c FROM epg_programs').get().c).toBe(0);
+      expect(epgDb.prepare('SELECT COUNT(*) AS c FROM epg_archive_programs').get().c).toBe(0);
     });
+
+  it('exports only the archive belonging to a shared regional stream, including when there is no primary guide', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const second = db.prepare(`INSERT INTO provider_channels
+      (provider_id,remote_stream_id,name,stream_type,epg_channel_id,tv_archive,tv_archive_duration)
+      SELECT provider_id,790,'Regional','live','archive-news',1,14 FROM provider_channels`).run().lastInsertRowid;
+    const secondId = db.prepare(`INSERT INTO user_channels (user_category_id,provider_channel_id)
+      SELECT user_category_id,? FROM user_channels WHERE id = ?`).run(second,channelId).lastInsertRowid;
+    for (const [streamId,title] of [[channelId,'First archive'],[secondId,'Second archive']]) {
+      readBodyWithLimit.mockResolvedValueOnce({epg_listings: [{start_timestamp:now-7200,stop_timestamp:now-3600,
+        title:Buffer.from(title).toString('base64')}]});
+      const result = await request(app).get('/player_api.php').query({...credentials,action:'get_simple_data_table',stream_id:streamId});
+      expect(result.body.epg_listings).toHaveLength(1);
+      expect(Buffer.from(result.body.epg_listings[0].title,'base64').toString()).toBe(title);
+    }
+    db.prepare('INSERT INTO shared_links (token,user_id,channels,end_time) VALUES (?,?,?,?)')
+      .run('regional-share',userId,JSON.stringify([channelId]),now+3600);
+    const shared = await request(app).get('/xmltv.php').set('Accept-Encoding','identity').query({token:'regional-share'});
+    expect(shared.status).toBe(200);
+    expect(shared.text).toContain('<title>First archive</title>');
+    expect(shared.text).not.toContain('Second archive');
+    const combined = await request(app).get('/xmltv.php').set('Accept-Encoding','identity').query(credentials);
+    expect(combined.status).toBe(200);
+    expect(combined.text).not.toMatch(/First archive|Second archive/);
+  });
 
   it('keeps archive access for an authorized normal owner without provider management access', async () => {
     const now = Math.floor(Date.now() / 1000);
@@ -96,6 +124,6 @@ describe('archive lookup request authority', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.epg_listings).toEqual([expect.objectContaining({ has_archive: 1 })]);
-    expect(epgDb.prepare('SELECT title FROM epg_programs').get().title).toBe('Available archive');
+    expect(epgDb.prepare('SELECT title FROM epg_archive_programs').get().title).toBe('Available archive');
   });
 });

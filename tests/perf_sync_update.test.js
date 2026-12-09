@@ -20,13 +20,6 @@ vi.mock('node-fetch', () => {
     };
 });
 
-vi.mock('@iptv/xtream-api', () => ({
-    Xtream: class {
-        constructor() {}
-        getChannels() { return Promise.resolve([]); }
-    }
-}));
-
 // 2. Import Modules
 import { performSync } from '../src/services/syncService.js';
 import db from '../src/database/db.js';
@@ -82,7 +75,7 @@ describe('performSync Optimization', () => {
       if (sqlStr.includes('UPDATE PROVIDER_CHANNELS')) {
           return { run: mockUpdateRun };
       }
-      if (sqlStr.includes('INSERT OR IGNORE INTO PROVIDER_CHANNELS')) {
+      if (sqlStr.includes('INSERT INTO PROVIDER_CHANNELS')) {
           return { run: mockInsertRun };
       }
 

@@ -127,4 +127,19 @@ describe('container release retention', () => {
         expect(latestStableRelease([newest, old])).toEqual(newest);
         expect(latestStableRelease([old, newest])).toEqual(newest);
     });
+    it('refuses an older candidate when the triggering stable release is missing', () => {
+        expect(() => latestStableRelease([release], 'Stable-26.12.02')).toThrow(/Required stable release/);
+    });
+    it.each([{ draft: true }, { prerelease: true }, { draft: undefined }, { prerelease: undefined }])('requires a published final release, excluding %j', flags => {
+        expect(() => latestStableRelease([{ ...release, draft: false, ...flags }], release.tag)).toThrow(/Required stable release/);
+    });
+    it('validates the required stable tag and its publication date', () => {
+        expect(() => latestStableRelease([release], 'Stable-Latest')).toThrow(/Invalid required stable/);
+        expect(() => latestStableRelease([{ ...release, draft: false, publishedAt: null }], release.tag)).toThrow(/publication date/);
+    });
+    it('requires the triggering release without overriding latest-by-publication selection', () => {
+        const newer = { ...release, tag: 'Stable-26.12.02', publishedAt: '2026-12-02T18:39:00Z' };
+        expect(latestStableRelease([{ ...release, draft: false }, newer], release.tag)).toEqual(newer);
+        expect(latestStableRelease([], undefined)).toBeNull();
+    });
 });
