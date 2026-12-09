@@ -16,14 +16,135 @@ function player(type, count) {
     catSelect: { value: '' }, searchInput: { value: '' }, listView, sidebarEl,
     timelineView: element(), epgRowsEl: element(), timeHeaderEl: element(), epgGridEl: element(),
     document: { createElement: element, createDocumentFragment: () => element('fragment') },
-    t: key => key, getProxiedUrl: url => url, activeStream: null, currentChannels: [], epgSchedule: {},
+    t: key => key, getProxiedUrl: url => url, activeStream: null, currentChannels: [], epgSchedule: null, liveSchedule: null,
     TIMELINE_HOURS: 1, PIXELS_PER_MINUTE: 4, ROW_HEIGHT: 48, timelineStart: 0,
     catalogLimit: 0, catalogFilter: '', seriesDetailGeneration: 0, programTimeFormatter: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }), positionTooltip() {}, updateCurrentTimeLine() {}
   });
-  const methods = ['makeAccessible', 'getCatalogRenderLimit', 'appendCatalogContinuation', 'renderView', 'renderList', 'renderTimeline'];
-  vm.runInContext(methods.map(name => source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0] || '').join('\n'), context);
+  const methods = ['makeAccessible', 'getCatalogRenderLimit', 'appendCatalogContinuation', 'renderView', 'renderList', 'renderTimeline',
+    'canReplay', 'getReplayStream', 'getCurrentProgram', 'getNowTimelineStart', 'fetchEpgWindow', 'loadEpgSchedule', 'navigateEpg', 'updateNowPlayingInfo'];
+  vm.runInContext(methods.map(name => source.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))[0]).join('\n'), context);
   return { context, container: type === 'live' ? sidebarEl : listView };
 }
+
+function guide() {
+  const { context } = player('live', 1);
+  const requests = [], notices = [];
+  Object.assign(context, {
+    AbortController, pendingEpg: null, catalogViewGeneration: 1, TIMELINE_HOURS: 36, CATCHUP_PAST_HOURS: 12,
+    window: { maxCatchupHours: 24 }, Date: class extends Date { static now() { return 12 * 3600000; } },
+    activeStream: context.allChannels[0], nowPlayingProgram: {}, getAuthParams: () => 'token=test',
+    loadingEl: { ...element(), querySelector: () => null }, showToast: message => notices.push(message),
+    fetch: (url, options) => new Promise(resolve => requests.push({
+      url, signal: options?.signal,
+      reply: (title, hour) => resolve({ ok: true, json: async () => ({
+        'id-0': [{ title, start: hour * 3600, stop: (hour + 1) * 3600 }]
+      }) }),
+      fail: () => resolve({ ok: false, status: 503 })
+    }))
+  });
+  return { context, requests, notices };
+}
+
+function clickArchive(url, { days = 2, start = 3601, stop = 7202, now = 43200 } = {}) {
+  const { context, notices } = guide();
+  context.URL = URL;
+  context.window.location = { origin: 'https://manager.test' };
+  context.document.querySelectorAll = () => [];
+  context.Date = class extends Date { static now() { return now * 1000; } };
+  Object.assign(context.allChannels[0], { url, tv_archive: 1, tv_archive_duration: days });
+  context.epgSchedule = { 'id-0': [{ start, stop, title: 'Archived programme' }] };
+  context.timelineStart = start;
+  let played;
+  context.playStream = stream => { played = stream; context.activeStream = stream; };
+  context.renderTimeline();
+  context.epgRowsEl.children[0].children[0].onclick({ stopPropagation() {} });
+  return { context, played, notices };
+}
+
+test.each([
+  ['/live/token/auth/42.ts?token=a%2Bb', '/timeshift/token/auth/61/epoch-3601/42.m3u8?token=a%2Bb'],
+  ['/live/42.ts/p%2Fa/42.ts?hint=42.ts', '/timeshift/42.ts/p%2Fa/61/epoch-3601/42.m3u8?hint=42.ts']
+])('archive clicks retain auth and use exact epoch seconds with rounded-up minutes for %s', (url, expected) => {
+  const { context, played } = clickArchive(url);
+  expect(new URL(played.url, context.window.location.origin).href).toBe(context.window.location.origin + expected);
+  context.updateNowPlayingInfo();
+  expect(context.nowPlayingProgram.textContent).toContain('Archived programme');
+});
+
+test('archive links cap long programmes at one day and use the live assignment from DASH paths', () => {
+  const { played } = clickArchive('/live/mpd/token/auth/42/manifest.mpd?token=test', { stop: 95000, now: 95000 });
+  expect(played.url).toBe('https://manager.test/timeshift/token/auth/1440/epoch-3601/42.m3u8?token=test');
+  expect(played.container_extension).toBe('m3u8');
+});
+
+test.each([{ days: 0 }, { days: 1, now: 90002 }])('unavailable archive clicks explain the failure without starting another stream (%o)', options => {
+  const { played, notices } = clickArchive('/live/token/auth/42.ts', options);
+  expect(played).toBeUndefined();
+  expect(notices).toEqual(['catchupUnavailable']);
+});
+
+test('a late initial schedule supplies live titles without replacing the selected day', async () => {
+  const { context, requests } = guide();
+  const initial = context.loadEpgSchedule();
+  const next = context.navigateEpg(24);
+  requests[1].reply('Tomorrow', 36);
+  await next;
+  requests[0].reply('Live now', 12);
+  await initial;
+  context.renderTimeline();
+  context.updateNowPlayingInfo();
+  expect(context.epgSchedule['id-0'][0].title).toBe('Tomorrow');
+  expect(context.sidebarEl.children[0].children[0].children[1].textContent).toBe('Live now');
+  expect(context.nowPlayingProgram.textContent).toContain('Live now');
+});
+
+test('rapid navigation accumulates offsets but only the latest request controls the loader and guide', async () => {
+  const { context, requests } = guide();
+  const first = context.navigateEpg(24);
+  const second = context.navigateEpg(24);
+  expect(requests[1].url).toContain('start=' + 47 * 3600);
+  requests[0].reply('Stale', 36);
+  await first;
+  expect(context.loadingEl.style.display).toBe('flex');
+  expect(requests[0].signal.aborted).toBe(true);
+  requests[1].reply('Selected', 60);
+  await second;
+  expect(context.loadingEl.style.display).toBe('none');
+  expect(context.epgSchedule['id-0'].map(p => p.title)).toEqual(['Selected']);
+});
+
+test('a newer live window wins over initial data and the next programme starts exactly at the boundary', async () => {
+  const { context, requests } = guide();
+  const initial = context.loadEpgSchedule();
+  const next = context.navigateEpg(6);
+  requests[1].reply('Corrected', 12);
+  await next;
+  requests[0].reply('Old title', 12);
+  await initial;
+  expect(context.getCurrentProgram('id-0', 12 * 3600).title).toBe('Corrected');
+  expect(context.getCurrentProgram('id-0', 13 * 3600)).toBeUndefined();
+});
+
+test('browsing replaces old windows and refreshes corrections without accumulating programmes', async () => {
+  const { context, requests } = guide();
+  for (const [offset, title, hour] of [[24, 'Tomorrow', 36], [24, 'Later', 60], [-24, 'Corrected', 36]]) {
+    const pending = context.navigateEpg(offset);
+    requests.at(-1).reply(title, hour);
+    await pending;
+    expect(context.epgSchedule['id-0'].map(p => p.title)).toEqual([title]);
+  }
+});
+
+test('failed navigation retains the displayed range and leaves a newer catalog loader alone', async () => {
+  const { context, requests, notices } = guide();
+  const pending = context.navigateEpg(24);
+  context.catalogViewGeneration++;
+  requests[0].fail();
+  await pending;
+  expect(context.timelineStart).toBe(0);
+  expect(context.loadingEl.style.display).toBe('flex');
+  expect(notices).toContain('errorLoadingData');
+});
 
 test.each([['movie', 150], ['series', 150], ['live', 200]])('%s catalogs can continue beyond the first %i rows and retain expanded results during refresh', (type, firstPage) => {
   const { context, container } = player(type, firstPage * 2 + 1);
@@ -41,6 +162,37 @@ test.each([['movie', 150], ['series', 150], ['live', 200]])('%s catalogs can con
   more.onclick();
   expect(container.children).toHaveLength(firstPage * 2 + 1);
   expect(container.children.some(node => node.tag === 'button')).toBe(false);
+});
+
+test('scrolling the channel list still moves the guide after horizontal navigation', () => {
+  const { context } = player('live', 20);
+  context.renderTimeline();
+  const { sidebarEl, epgGridEl } = context;
+  sidebarEl.scrollTop = epgGridEl.scrollTop = 0;
+  epgGridEl.scrollLeft = 100;
+  epgGridEl.onscroll();
+  sidebarEl.scrollTop = 96;
+  sidebarEl.onscroll();
+  expect(epgGridEl.scrollTop).toBe(96);
+  epgGridEl.scrollTop = 192;
+  epgGridEl.onscroll();
+  expect(sidebarEl.scrollTop).toBe(192);
+});
+
+test('the current time marker disappears outside the guide window and returns at its start', () => {
+  const { context } = player('live', 1);
+  context.Date = { now: () => 3600000 };
+  context.currentTimeIndicator = element();
+  vm.runInContext(source.match(/function updateCurrentTimeLine\(\) \{[\s\S]*?\n  \}/)[0], context);
+  for (const start of [0, 7200]) {
+    context.timelineStart = start;
+    context.updateCurrentTimeLine();
+    expect(context.currentTimeIndicator.hidden).toBe(true);
+  }
+  context.timelineStart = 3600;
+  context.updateCurrentTimeLine();
+  expect(context.currentTimeIndicator.hidden).toBe(false);
+  expect(context.currentTimeIndicator.style.left).toBe('0px');
 });
 
 test('EPG redraws reuse one time formatter across all program bars', () => {
