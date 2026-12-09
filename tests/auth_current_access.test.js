@@ -33,7 +33,7 @@ describe('current IPTV account and share access', () => {
     vi.restoreAllMocks();
     authCache.clear();
     tokenCache.clear();
-    db.exec('DELETE FROM temporary_tokens; DELETE FROM shared_links; DELETE FROM users; DELETE FROM security_logs; DELETE FROM blocked_ips');
+    db.exec('DELETE FROM temporary_tokens; DELETE FROM shared_links; DELETE FROM users; DELETE FROM security_logs; DELETE FROM blocked_ips; DELETE FROM whitelisted_ips');
     userId = Number(db.prepare('INSERT INTO users (username,password) VALUES (?,?)')
       .run(credentials.username, encrypt(credentials.password)).lastInsertRowid);
   });
@@ -81,6 +81,43 @@ describe('current IPTV account and share access', () => {
     expect(await getXtreamUser(req)).toBeNull();
     expect(await getXtreamUser(xtreamRequest({ ...credentials, token: 'unknown-token' }))).toBeNull();
     expect((await getXtreamUser(xtreamRequest({ ...credentials, username }))).id).toBe(userId);
+  });
+
+  it.each([false, true])('counts failed password fallback towards the IP threshold (whitelisted: %s)', async whitelisted => {
+    const req = xtreamRequest({ token: 'invalid' });
+    req.params = { ...credentials, password: 'wrong' };
+    if (whitelisted) db.prepare('INSERT INTO whitelisted_ips(ip) VALUES (?)').run(req.ip);
+    for (let i = 0; i < 9; i++) {
+      db.prepare("INSERT INTO security_logs(ip,action,timestamp) VALUES (?, 'login_failed', unixepoch())").run(req.ip);
+    }
+
+    expect(await getXtreamUser(req)).toBeNull();
+    expect(db.prepare("SELECT ip FROM security_logs WHERE action='xtream_login_failed'").all()).toEqual([{ ip: req.ip }]);
+    expect(db.prepare('SELECT ip FROM blocked_ips').all()).toEqual(whitelisted ? [] : [{ ip: req.ip }]);
+  });
+
+  it('keeps token precedence and valid password fallback without recording failures', async () => {
+    db.prepare("INSERT INTO temporary_tokens(token,user_id,expires_at) VALUES('valid',?,unixepoch()+3600)").run(userId);
+    expect(await getXtreamUser(xtreamRequest({ ...credentials, password: 'wrong', token: 'valid' }))).toMatchObject({ id: userId });
+    expect(await getXtreamUser(xtreamRequest({ ...credentials, token: 'invalid' }))).toMatchObject({ id: userId });
+    expect(db.prepare('SELECT action FROM security_logs').all()).toEqual([]);
+  });
+
+  it('never tries player path placeholders as passwords when a token expires', async () => {
+    const params = { username: 'token', password: 'auth' };
+    db.prepare('UPDATE users SET username=?,password=? WHERE id=?').run(params.username, encrypt(params.password), userId);
+    for (const token of ['expired', '']) {
+      expect(await getXtreamUser({ ...xtreamRequest({ token }), params })).toBeNull();
+    }
+    expect(db.prepare('SELECT action FROM security_logs').all()).toEqual([]);
+    expect(await getXtreamUser({ ...xtreamRequest({}), params })).toMatchObject({ id: userId });
+  });
+
+  it('still counts actual credentials for a user named token', async () => {
+    db.prepare("UPDATE users SET username='token' WHERE id=?").run(userId);
+    expect(await getXtreamUser(xtreamRequest({ token: 'invalid', username: 'token', password: 'auth' }))).toBeNull();
+    expect(await getXtreamUser({ ...xtreamRequest({ token: 'invalid' }), params: { username: 'token', password: 'wrong' } })).toBeNull();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM security_logs WHERE action='xtream_login_failed'").get().n).toBe(2);
   });
 
   it('keeps cached player tokens bound to the same account after a rename', async () => {

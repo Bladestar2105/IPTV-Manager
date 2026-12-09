@@ -284,6 +284,7 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
     }
   }
 
+  let passwordFailed = false;
   // Cached tokens never cache current access: other workers can revoke it.
   if (user) {
     const current = db.prepare('SELECT * FROM users WHERE id = ? AND is_active = 1').get(user.id);
@@ -296,7 +297,12 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
       user = { ...user, ...current };
     }
   } else if (username && password) {
+    // Player URLs carry literal path placeholders. An expired token must never
+    // log into a coincidentally named account or count each segment as a guess.
+    if ((req.query.token != null || req.params.token != null) &&
+        req.params.username === 'token' && req.params.password === 'auth') return null;
     user = await authUser(username, password);
+    passwordFailed = !user;
   }
 
   // Apply IP Region Lock
@@ -309,9 +315,7 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
     user = null;
   }
 
-  // Only log failed attempts when there was no token (prevents HLS segment
-  // requests with placeholder path params from triggering brute-force protection)
-  if (!user && username && !token) {
+  if (!user && username && (!token || passwordFailed)) {
     const ip = req.ip;
     const now = Math.floor(Date.now() / 1000);
 

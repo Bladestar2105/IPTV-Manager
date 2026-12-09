@@ -207,6 +207,10 @@ describe('getCookie', () => {
 });
 
 describe('redactUrl', () => {
+  it('masks userinfo through the final at-sign without consuming the path or query', () => {
+    expect(redactUrl('https://name:p@ssword@example.invalid/epg.xml?email=a@b.test'))
+      .toBe('https://********@example.invalid/epg.xml?email=a@b.test');
+  });
   it('redacts opaque image and manifest bearer grants', () => {
     expect(redactUrl('https://manager.example/r/short-license-token'))
       .toBe('https://manager.example/r/********');
@@ -230,6 +234,22 @@ describe('redactUrl', () => {
     expect(redacted).not.toContain('s3cr3t');
     expect(redacted).toContain('password=********');
     expect(redacted).toContain('connect ECONNREFUSED 10.0.0.1:8080');
+  });
+
+  it('masks case-insensitive routes and decoded credential keys without hiding nearby diagnostics', () => {
+    expect(redactUrl('/LiVe/MpD/user/secret/id/file?x=1&to%6Ben=secret&bad%=ok&%50ASSWORD=secret'))
+      .toBe('/LiVe/MpD/user/********/id/file?x=1&token=********&bad%=ok&PASSWORD=********');
+    expect(redactUrl('/live/mpd/secret/1.ts/')).toBe('/live/mpd/********/1.ts/');
+    expect(redactUrl('/timeshift/segment/secret/10/start/1.ts')).toBe('/timeshift/segment/********/10/start/1.ts');
+    expect(redactUrl('/api/proxy/image?url=https%3A%2F%2Fsecret&provider_id=1'))
+      .toBe('/api/proxy/image?url=********&provider_id=1');
+    expect(redactUrl('https://user:secret@example.test/feed')).toBe('https://********@example.test/feed');
+    expect(redactUrl('request to https://example.test/share/private failed')).toBe('request to https://example.test/share/******** failed');
+    expect(redactUrl('http://live/live/u/secret/1.ts')).toBe('http://live/live/u/********/1.ts');
+    expect(redactUrl('/HDHR/secret?x=1')).toBe('/HDHR/********?x=1');
+    expect(redactUrl('/server/load.php?cmd=ffmpeg%20http%3A%2F%2Fsecret&action=create_link'))
+      .toBe('/server/load.php?cmd=********&action=create_link');
+    expect(redactUrl('/?url=https://example.test/?password=secret')).not.toContain('secret');
   });
 
   it('should redact Xtream path passwords', () => {
