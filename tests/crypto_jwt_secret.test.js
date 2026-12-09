@@ -35,6 +35,25 @@ test.each([undefined, '', 'your_jwt_secret_here'])('sample signing key is replac
   expect((await import('../src/utils/crypto.js')).JWT_SECRET).toBe(keys.JWT_SECRET);
 });
 
+test('a first guide import can initialize keys before the data directory exists', async () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-fresh-guide-'));
+  directories.push(parent);
+  const directory = path.join(parent, 'nested', 'data');
+  vi.stubEnv('JWT_SECRET', '');
+  vi.stubEnv('ENCRYPTION_KEY', '');
+  vi.doMock('../src/config/constants.js', () => ({ DATA_DIR: directory, EPG_DB_PATH: path.join(directory, 'epg.db') }));
+  vi.resetModules();
+  const { default: guide } = await import('../src/database/epgDb.js');
+  try {
+    expect(guide.prepare("SELECT public_epg_id('https://guide.test/private')").pluck().get()).toMatch(/^mgr-epg-/);
+    for (const file of ['jwt.secret', 'secret.key']) {
+      expect(fs.statSync(path.join(directory, file)).mode & 0o777).toBe(0o600);
+    }
+  } finally {
+    guide.close();
+  }
+});
+
 test('sample configuration preserves an existing unique signing key', async () => {
   const { keys } = await installation('your_jwt_secret_here', 'existing-installation-key');
   expect(keys.JWT_SECRET).toBe('existing-installation-key');

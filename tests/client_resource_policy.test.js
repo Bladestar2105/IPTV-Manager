@@ -6,6 +6,7 @@ describe('public metadata resource policy', () => {
   it.each([
     'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
     'https://youtu.be/dQw4w9WgXcQ',
+    'https://www.youtube.com/live/dQw4w9WgXcQ',
     'https://www.imdb.com/title/tt1234567/',
     'https://m.media-amazon.com/images/poster.jpg',
     'https://image.tmdb.org/t/p/original/poster.jpg',
@@ -19,6 +20,8 @@ describe('public metadata resource policy', () => {
   });
   it.each([
     'https://provider.example/poster.jpg',
+    'https://www.youtube.com/live/viewer/p4ss/42.ts',
+    'https://www.imdb.com/movie%2Fviewer%2Fp4ss%2F42.mp4',
     'https://cdn.unknown.example/poster.jpg',
     'https://youtube.com.provider.example/video',
     'https://provider.example@www.imdb.com/title/tt123/',

@@ -135,6 +135,26 @@ describe('scoped client resource URLs', () => {
     expect(await resolveClientResource(req)).toBeNull();
   });
 
+  it('checks the complete URL even when an apostrophe precedes private data', () => {
+    const item = rewriteClientMetadata(request(), user, {
+      plot: "Watch https://example.invalid/live/O'Brien/secret/42.ts or https://youtube.com/watch?v=O'Brien&token=secret"
+    });
+    expect(item.plot).toBe('Watch [redacted] or [redacted]');
+  });
+
+  it('removes private URLs embedded in descriptions while preserving public metadata links', () => {
+    const rewritten = rewriteClientMetadata(request(), user, {
+      info: { plot: 'Watch https://provider.example/live/u/password/1.ts or //cdn.example/movie' },
+      cast: ['See https://www.imdb.com/name/nm0000001/', 'Trailer https://youtu.be/watch?token=private'],
+      title: 'Ordinary title'
+    });
+    expect(rewritten).toEqual({
+      info: { plot: 'Watch [redacted] or [redacted]' },
+      cast: ['See https://www.imdb.com/name/nm0000001/', 'Trailer [redacted]'],
+      title: 'Ordinary title'
+    });
+  });
+
   it('rewrites nested artwork, subtitles and license URLs without leaking stream sources or headers', async () => {
     const rewritten = rewriteClientMetadata(request(), user, {
       cover: '//provider.example/poster.jpg', backdrop_path: ['https://cdn.example/bg.jpg'],
