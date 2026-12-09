@@ -541,6 +541,73 @@ span {
   overflow-x: auto;
 }
 
+#client-log-filters input {
+  color-scheme: dark;
+}
+
+.client-log-results {
+  max-height: 28rem;
+}
+
+.client-log-results thead th {
+  color: var(--tv-dark);
+}
+
+.client-log-results .bi {
+  font-size: 1.15em;
+}
+
+.client-log-results .bi-x-circle-fill { color: #fca5a5; }
+.client-log-results .bi-exclamation-triangle-fill { color: var(--tv-yellow); }
+.client-log-results .bi-info-circle-fill { color: var(--tv-blue-light); }
+.client-log-results .bi-bug-fill { color: var(--tv-purple); }
+
+.client-log-results td:nth-child(2) {
+  min-width: 13rem;
+  overflow-wrap: anywhere;
+}
+
+.client-log-results pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: .5rem 0 0;
+  color: inherit;
+}
+
+@media (max-width: 767.98px) {
+  .client-log-results thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .client-log-results tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .client-log-results td:nth-child(2),
+  .client-log-results td[colspan] {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .client-log-results td:nth-child(3) {
+    grid-area: 1 / 2;
+  }
+
+  .client-log-results td[data-label]::before {
+    content: attr(data-label) " ";
+    color: var(--tv-text-muted);
+  }
+
+  .client-log-results td:nth-child(n+4)::before {
+    display: block;
+  }
+}
+
 /* Fix table-danger visibility in dark mode (used in Client Logs) */
 .table-danger {
   --bs-table-bg: rgba(239, 68, 68, 0.25) !important;
@@ -561,6 +628,15 @@ span {
 }
 
 /* Drag-and-drop feedback and handles */
+#category-list > li,
+#user-channel-list > li {
+  flex-wrap: wrap;
+  row-gap: 0.375rem;
+}
+.editor-item-name {
+  flex: 1 1 7rem;
+  overflow-wrap: anywhere;
+}
 .sortable-ghost {
   opacity: 0.4;
   background: #f0f0f0;

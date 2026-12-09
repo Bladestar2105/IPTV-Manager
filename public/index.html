@@ -286,7 +286,7 @@
                              <select id="channel-provider-select" class="form-select form-select-sm mb-2" data-i18n-label="selectProvider"></select>
 
                              <div class="row g-2">
-                                <div class="col-6">
+                                <div class="col-12 col-sm-6 col-md-12 col-lg-6">
                                    <div class="border rounded p-1 small text-center mb-1" id="available-channels-header">Available</div>
                                    <div class="input-group input-group-sm mb-1">
                                       <input type="text" id="provider-channel-search" class="form-control" data-i18n-placeholder="searchAvailableChannels" data-i18n-label="searchAvailableChannels" placeholder="Search Available..." disabled />
@@ -294,7 +294,7 @@
                                    </div>
                                    <ul id="provider-channel-list" class="list-group small mt-1 max-h-300-scroll"></ul>
                                 </div>
-                                <div class="col-6">
+                                <div class="col-12 col-sm-6 col-md-12 col-lg-6">
                                    <div class="border rounded p-1 small text-center mb-1" id="assigned-channels-header">Assigned</div>
                                    <div class="input-group input-group-sm mb-1">
                                       <input type="text" id="user-channel-search" class="form-control" data-i18n-placeholder="searchAssignedChannels" data-i18n-label="searchAssignedChannels" placeholder="Search Assigned..." disabled />
@@ -572,23 +572,59 @@
 
       <div class="d-flex justify-content-between align-items-center mb-2">
          <h5 data-i18n="clientLogs">Client Logs</h5>
-         <button class="btn btn-sm btn-outline-danger" data-action="action-clear-client-logs" data-i18n="clearLogs">Clear Logs</button>
+         <button class="btn btn-sm btn-outline-danger" data-action="action-clear-client-logs" data-i18n="clearAllClientLogs">Clear all client logs</button>
       </div>
       <div class="card">
-        <div class="card-body p-0 table-responsive max-h-300-scroll">
+        <form id="client-log-filters" class="card-body row g-2 align-items-end m-0 pt-2" role="search" data-i18n-label="clientLogs" aria-label="Client Logs">
+          <div class="col-12 col-sm-4 col-xl-2">
+            <label for="client-log-level" class="form-label small" data-i18n="level">Level</label>
+            <select id="client-log-level" class="form-select form-select-sm">
+              <option value="" data-i18n="all">All</option>
+              <option value="error">error</option>
+              <option value="warn">warn</option>
+              <option value="info">info</option>
+              <option value="debug">debug</option>
+            </select>
+          </div>
+          <div class="col-12 col-sm-4 col-xl">
+            <label for="client-log-from" class="form-label small" data-i18n="logFrom">From</label>
+            <input id="client-log-from" type="datetime-local" class="form-control form-control-sm">
+          </div>
+          <div class="col-12 col-sm-4 col-xl">
+            <label for="client-log-to" class="form-label small" data-i18n="logTo">To</label>
+            <input id="client-log-to" type="datetime-local" class="form-control form-control-sm">
+          </div>
+          <div class="col-12 col-sm col-xl-4">
+            <label for="client-log-search" class="form-label small" data-i18n="logSearch">Search</label>
+            <div class="input-group input-group-sm">
+              <input id="client-log-search" type="search" class="form-control" maxlength="1000" autocomplete="off" data-i18n-placeholder="logSearchHint" placeholder="Message, stack trace or browser">
+              <button type="submit" class="btn btn-outline-primary" data-i18n-label="logSearch" aria-label="Search"><i class="bi bi-search" aria-hidden="true"></i></button>
+            </div>
+          </div>
+          <div class="col-auto">
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="client-log-reset" data-i18n="resetFilters">Reset filters</button>
+          </div>
+        </form>
+        <div class="table-responsive client-log-results">
           <table class="table table-sm table-striped mb-0 small">
-             <thead>
+             <thead class="sticky-top">
                <tr>
-                 <th data-i18n="time">Time</th>
-                 <th data-i18n="level">Level</th>
-                 <th data-i18n="message">Message</th>
-                 <th data-i18n="details">Details</th>
+                 <th scope="col" data-i18n="level">Level</th>
+                 <th scope="col" data-i18n="message">Message</th>
+                 <th scope="col" class="text-end" data-i18n="logCount">Count</th>
+                 <th scope="col" data-i18n="logFirstSeen">First seen</th>
+                 <th scope="col" data-i18n="logLastSeen">Last seen</th>
                </tr>
              </thead>
              <tbody id="client-logs-tbody">
-                <tr><td colspan="4" class="text-center text-muted" data-i18n="loading">Loading...</td></tr>
+                <tr><td colspan="5" class="text-center text-muted" data-i18n="loading">Loading...</td></tr>
              </tbody>
           </table>
+        </div>
+        <div id="client-log-pagination" class="card-footer text-end" hidden>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="client-log-prev" data-i18n="logPrevious">Previous</button>
+          <span id="client-log-page" class="small mx-2" aria-live="polite"></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="client-log-next" data-i18n="logNext">Next</button>
         </div>
       </div>
 
