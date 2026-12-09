@@ -1,3 +1,5 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import { createChannelIconUrl } from '../services/clientResourceService.js';
 import db from '../database/db.js';
 import { syncSeriesEpisode } from '../services/syncService.js';
@@ -42,7 +44,7 @@ export function getCategories(session, type) {
     { id: '*', title: 'All', alias: 'all', censored: 0 },
     ...categories.map(category => ({
       id: String(category.id),
-      title: category.name,
+      title: sanitizeClientMetadataText(category.name),
       alias: String(category.id),
       censored: category.is_adult ? 1 : 0
     }))
@@ -86,9 +88,22 @@ function emptyOrderedList(page, paginated) {
   };
 }
 
+function contentMetadata(channel) {
+  const rating = sanitizeClientMetadataText(channel.rating);
+  return {
+    description: sanitizeClientMetadataText(channel.plot),
+    actors: sanitizeClientMetadataText(channel.actors),
+    director: sanitizeClientMetadataText(channel.director),
+    year: sanitizeClientMetadataText(channel.releaseDate).slice(0, 4),
+    genres_str: sanitizeClientMetadataText(channel.genre),
+    rating_imdb: rating,
+    rating_kinopoisk: rating
+  };
+}
+
 function mapContentItem(type, channel, number, req, user) {
   const id = String(channel.id);
-  const name = channel.custom_name || channel.name;
+  const name = sanitizeClientMetadataText(channel.custom_name || channel.name);
   const common = {
     id,
     stream_id: id,
@@ -105,7 +120,7 @@ function mapContentItem(type, channel, number, req, user) {
     return {
       ...common,
       tv_genre_id: String(channel.category_id),
-      xmltv_id: channel.manual_epg_id || channel.epg_channel_id || '',
+      xmltv_id: publicEpgId(channel.manual_epg_id || channel.epg_channel_id || ''),
       cmd: `ffmpeg http://localhost/stalker/itv/${id}`,
       censored: channel.is_adult ? 1 : 0,
       use_http_tmp_link: 1,
@@ -133,15 +148,9 @@ function mapContentItem(type, channel, number, req, user) {
     cmd: `ffmpeg http://localhost/stalker/${type}/${id}`,
     screenshot_uri: common.logo,
     cover: common.logo,
-    description: channel.plot || '',
-    actors: channel.actors || '',
-    director: channel.director || '',
-    year: channel.releaseDate ? String(channel.releaseDate).slice(0, 4) : '',
-    releasedate: channel.releaseDate || '',
-    genre: channel.genre || '',
-    genres_str: channel.genre || '',
-    rating_imdb: channel.rating || '',
-    rating_kinopoisk: channel.rating || '',
+    ...contentMetadata(channel),
+    releasedate: sanitizeClientMetadataText(channel.releaseDate),
+    genre: sanitizeClientMetadataText(channel.genre),
     censored: channel.is_adult ? 1 : 0,
     lock: channel.is_adult ? 1 : 0,
     has_files: type === 'vod' ? 1 : 0,
@@ -257,19 +266,14 @@ export async function getSeriesSeasons(session, params, req) {
     seasonEpisodes.set(episodeNumber, seasonEpisodes.has(episodeNumber) ? null : episode);
   }
 
-  const displayName = series.custom_name || series.name;
+  const displayName = sanitizeClientMetadataText(series.custom_name || series.name);
+  const metadata = contentMetadata(series);
   return [...seasons.entries()].map(([seasonNumber, episodeMap]) => ({
     id: `${series.id}-s${seasonNumber}`,
     name: `Season ${seasonNumber}`,
     cmd: `ffmpeg http://localhost/stalker/series/${series.id}/season/${seasonNumber}`,
-    description: series.plot || '',
-    director: series.director || '',
-    actors: series.actors || '',
-    year: series.releaseDate ? String(series.releaseDate).slice(0, 4) : '',
-    genres_str: series.genre || '',
+    ...metadata,
     age: '',
-    rating_imdb: series.rating || '',
-    rating_kinopoisk: series.rating || '',
     screenshot_uri: createChannelIconUrl(req, { id: session.user_id, token_version: session.token_version, resource_token: session.token }, series.id),
     added: '',
     title: displayName,

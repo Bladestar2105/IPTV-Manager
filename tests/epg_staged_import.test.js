@@ -13,7 +13,8 @@ vi.mock('../src/utils/network.js', async importOriginal => ({
   fetchSafe,
 }));
 vi.mock('../src/database/db.js', () => ({
-  default: { prepare: () => ({ run: () => ({ changes: 0 }), get: () => ({ archive_days: 14 }), all: () => [] }) },
+  default: { prepare: sql => ({ run: () => ({ changes: 0 }), get: () => ({ archive_days: 14 }),
+    all: () => sql.includes('FROM providers') ? [{ source: `${SOURCE_TYPE}:${SOURCE_ID}` }] : [] }) },
   initDb: vi.fn(),
 }));
 vi.mock('../src/services/logoResolver.js', () => ({ invalidateEpgLogosCache: vi.fn() }));

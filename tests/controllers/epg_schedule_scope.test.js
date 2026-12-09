@@ -44,7 +44,9 @@ vi.mock('../../src/utils/helpers.js', async (importOriginal) => {
   };
 });
 
-import { getEpgSchedule } from '../../src/controllers/epgController.js';
+import { guideRequests } from '../../src/services/epgSelection.js';
+import { getProgramsNow } from '../../src/services/epgService.js';
+import { getEpgNow, getEpgSchedule } from '../../src/controllers/epgController.js';
 
 describe('epgController - getEpgSchedule scope', () => {
   beforeEach(() => {
@@ -52,6 +54,15 @@ describe('epgController - getEpgSchedule scope', () => {
     getProgramsScheduleForChannelsMock.mockReturnValue({
       json_data: '{"epg1":[{"title":"Now","start":10,"stop":20}]}',
     });
+  });
+
+  it('keeps the authenticated current-programme overview shared across assignments', async () => {
+    getProgramsNow.mockReturnValue({json_data: '{"shared":{"title":"Now"}}'});
+    const res = { setHeader: vi.fn(), send: vi.fn() };
+    await getEpgNow({user: {id: 7, is_admin: true}}, res);
+    expect(mockDb.prepare).not.toHaveBeenCalled();
+    expect(getProgramsNow).toHaveBeenCalledWith();
+    expect(res.send).toHaveBeenCalledWith('{"shared":{"title":"Now"}}');
   });
 
   it('loads schedules only for visible EPG channel IDs belonging to the user', async () => {
@@ -70,7 +81,7 @@ describe('epgController - getEpgSchedule scope', () => {
 
     expect(mockDb.prepare.mock.calls[0][0]).toContain('cat.user_id = ? AND uc.is_hidden = 0');
     expect(all).toHaveBeenCalledWith(7);
-    expect(getProgramsScheduleForChannelsMock).toHaveBeenCalledWith(10, 20, new Set(['epg1', 'epg2']));
+    expect(getProgramsScheduleForChannelsMock).toHaveBeenCalledWith(10, 20, guideRequests([{epg_id:'epg1'}, {epg_id:'epg2'}]));
     expect(res.send).toHaveBeenCalledWith('{"epg1":[{"title":"Now","start":10,"stop":20}]}');
   });
 
@@ -94,7 +105,7 @@ describe('epgController - getEpgSchedule scope', () => {
 
     expect(mockDb.prepare.mock.calls[0][0]).toContain('uc.id IN (?,?)');
     expect(all).toHaveBeenCalledWith(7, 100, 101);
-    expect(getProgramsScheduleForChannelsMock).toHaveBeenCalledWith(10, 20, new Set(['epg1']));
+    expect(getProgramsScheduleForChannelsMock).toHaveBeenCalledWith(10, 20, guideRequests([{epg_id:'epg1'}]));
   });
 
   it('returns an empty schedule for expired share guests', async () => {

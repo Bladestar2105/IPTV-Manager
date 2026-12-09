@@ -23,6 +23,7 @@ vi.mock('../../src/services/epgService.js', () => ({
   getEpgPrograms: vi.fn(),
   getEpgProgramsForChannels: vi.fn(),
   getEpgProgramsPage: vi.fn(),
+  selectEpgChannels: requests => new Map(Array.from(requests, ([key, request]) => [key, request.id])),
   getEpgXmlForChannels: vi.fn(),
 }));
 
@@ -140,6 +141,14 @@ describe('xtreamController get_epg_batch', () => {
       now_playing: nowPlaying,
       has_archive: 0,
     });
+  });
+
+  it('redacts private programme links before base64 encoding', () => {
+    const listing = formatXtreamEpgListing({
+      start: 1, stop: 2, title: 'News //panel.test/private', desc: 'More https://cdn.test/private'
+    }, 'news.epg');
+    expect(Buffer.from(listing.title, 'base64').toString()).toBe('News [redacted]');
+    expect(Buffer.from(listing.description, 'base64').toString()).toBe('More [redacted]');
   });
 
   it('returns Xtream EPG listings for multiple stream IDs and a UTC day', async () => {
@@ -323,9 +332,9 @@ describe('xtreamController get_epg_batch', () => {
     await playerApi(req, res);
 
     if (action === 'get_short_epg') {
-      expect(getEpgPrograms).toHaveBeenCalledWith('news.epg', 1);
+      expect(getEpgPrograms).toHaveBeenCalledWith('news.epg', 1, {channel: expect.any(Object)});
     } else {
-      expect(getEpgPrograms).toHaveBeenCalledWith('news.epg', 5000, { includePast: true });
+      expect(getEpgPrograms).toHaveBeenCalledWith('news.epg', 5000, { includePast: true, channel: expect.any(Object) });
     }
     expect(res.json).toHaveBeenCalledWith({
       epg_listings: [expect.objectContaining({

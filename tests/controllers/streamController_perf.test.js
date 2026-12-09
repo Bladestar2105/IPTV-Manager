@@ -7,7 +7,6 @@ import db from '../../src/database/db.js';
 import * as authService from '../../src/services/authService.js';
 import fetch from 'node-fetch';
 import { spawn } from 'child_process';
-import ffmpeg from 'fluent-ffmpeg';
 import { upstreamRequestHeaders } from '../../src/utils/clientCookies.js';
 import { decryptClientGrant } from '../helpers/clientResourceGrant.js';
 
@@ -16,6 +15,10 @@ const { streamDbState } = vi.hoisted(() => ({
 }));
 
 // Mock dependencies
+vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
+  ...await original(),
+  sendTransportTranscode: vi.fn(),
+}));
 vi.mock('node-fetch');
 vi.mock('child_process', () => ({
   spawn: vi.fn()
@@ -138,19 +141,6 @@ vi.mock('../../src/utils/helpers.js', async importOriginal => ({
   redactUrl: vi.fn((url) => url),
   providerSourceKey: vi.fn((url) => String(url || '').replace(/\/+$/, '')),
 }));
-
-// Exercise transcode setup without starting FFmpeg.
-vi.mock('fluent-ffmpeg', () => {
-    return {
-        default: vi.fn(() => ({
-            inputFormat: vi.fn().mockReturnThis(),
-            outputOptions: vi.fn().mockReturnThis(),
-            on: vi.fn().mockReturnThis(),
-            pipe: vi.fn().mockReturnThis(),
-            kill: vi.fn(),
-        }))
-    };
-});
 
 function mockFfmpegProbe(stderrText) {
   const child = new EventEmitter();
@@ -882,10 +872,16 @@ Input #0, matroska,webm, from 'movie.mkv':
     expect(end).toHaveBeenCalled();
   });
 
+  it('converts an explicitly selected VOD track to stereo only on request', () => {
+    const options = streamController.buildVodOutputOptions({query: {audio_track: '2', audio_stereo: 'true'}});
+    expect(options).toContain('0:2');
+    expect(options).toEqual(expect.arrayContaining(['-profile:a', 'aac_low', '-ac', '2', '-ar', '48000']));
+  });
+
   it('should map selected VOD audio and subtitle tracks through ffmpeg', () => {
     expect(streamController.buildVodOutputOptions({ query: { audio_track: '2', subtitle_track: '3' } })).toEqual([
       '-map', '0:v:0?', '-map', '0:2', '-map', '0:3',
-      '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov',
+      '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '1000000',
     ]);
   });
   it.each(['proxyMovie', 'proxySeries'])('rewrites %s upstream manifests instead of streaming external resource URLs', async method => {

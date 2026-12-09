@@ -13,13 +13,13 @@ router.get(['/live/:username/:password/:stream_id.ts', '/live/:username/:passwor
 router.get(['/live/segment/:username/:password/seg.ts', '/live/segment/:username/:password/seg.key'], streamController.proxySegment);
 router.get('/movie/:username/:password/:stream_id.:ext', streamController.proxyMovie);
 router.get('/series/:username/:password/:episode_id.:ext', streamController.proxySeries);
-router.get(['/timeshift/:username/:password/:duration/:start/:stream_id.ts', '/timeshift/:username/:password/:duration/:start/:stream_id.m3u8'], streamController.proxyTimeshift);
+router.get(['/timeshift/:username/:password/:duration/:start/:stream_id.ts', '/timeshift/:username/:password/:duration/:start/:stream_id.m3u8', '/timeshift/:username/:password/:duration/:start/:stream_id.mp4'], streamController.proxyTimeshift);
 
 // Token auth routes for web player
 router.get('/live/mpd/token/auth/:stream_id/*mpdPath', streamController.proxyMpd);
 router.get(['/live/token/auth/:stream_id.ts', '/live/token/auth/:stream_id.m3u8', '/live/token/auth/:stream_id.mp4', '/live/token/auth/:stream_id.mp3', '/live/token/auth/:stream_id.aac'], streamController.proxyLive);
 router.get('/movie/token/auth/:stream_id.:ext', streamController.proxyMovie);
 router.get('/series/token/auth/:episode_id.:ext', streamController.proxySeries);
-router.get(['/timeshift/token/auth/:duration/:start/:stream_id.ts', '/timeshift/token/auth/:duration/:start/:stream_id.m3u8'], streamController.proxyTimeshift);
+router.get(['/timeshift/token/auth/:duration/:start/:stream_id.ts', '/timeshift/token/auth/:duration/:start/:stream_id.m3u8', '/timeshift/token/auth/:duration/:start/:stream_id.mp4'], streamController.proxyTimeshift);
 
 export default router;

@@ -385,8 +385,8 @@ function promoteStagedEpg(database, stage, sourceType, sourceId, runSeq, retenti
             SELECT id, name, logo, source_type, source_id, updated_at FROM ${stage.channels}
         `).run();
         database.prepare(`
-            INSERT OR REPLACE INTO epg_programs (channel_id, source_type, source_id, start, stop, title, desc, lang)
-            SELECT channel_id, source_type, source_id, start, stop, title, desc, lang FROM ${stage.programs}
+            INSERT OR REPLACE INTO epg_programs (channel_id, source_type, source_id, start, stop, title, desc, lang, guide_verified)
+            SELECT channel_id, source_type, source_id, start, stop, title, desc, lang, 1 FROM ${stage.programs}
         `).run();
         database.prepare(`
             INSERT INTO epg_import_state (source_type, source_id, promoted_at, promoted_seq)

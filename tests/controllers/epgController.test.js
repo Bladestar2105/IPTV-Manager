@@ -3,6 +3,7 @@ import { decryptClientGrant } from '../helpers/clientResourceGrant.js';
 
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
 import db, { initDb } from '../../src/database/db.js';
+import guide, { initEpgDb } from '../../src/database/epgDb.js';
 import * as epgController from '../../src/controllers/epgController.js';
 import * as epgService from '../../src/services/epgService.js';
 import * as helpers from '../../src/utils/helpers.js';
@@ -11,12 +12,10 @@ import { acquireLock } from '../../src/services/providerLockService.js';
 vi.mock('../../src/services/epgService.js', async (importOriginal) => ({
     ...(await importOriginal()),
     loadAllEpgChannels: vi.fn(),
-    deleteEpgSourceData: vi.fn(),
     updateEpgSource: vi.fn(),
     updateProviderEpg: vi.fn(),
     getProgramsNow: vi.fn(),
-    getProgramsScheduleForChannels: vi.fn(),
-    clearEpgData: vi.fn()
+    getProgramsScheduleForChannels: vi.fn()
 }));
 
 vi.mock('../../src/utils/helpers.js', async (importOriginal) => {
@@ -29,7 +28,8 @@ vi.mock('../../src/utils/helpers.js', async (importOriginal) => {
 
 describe('EPG Controller', () => {
     beforeAll(() => {
-        initDb(true); // Initialize DB with tables
+        initDb(true);
+        initEpgDb();
     });
 
     beforeEach(() => {
@@ -46,7 +46,7 @@ describe('EPG Controller', () => {
         const providerId = Number(db.prepare("INSERT INTO providers (name, url, username, password, epg_url) VALUES ('Provider', 'http://provider.test', 'u', 'p', 'http://provider.test/epg/guide.xml')").run().lastInsertRowid);
         try {
             epgService.loadAllEpgChannels.mockResolvedValue([
-                { id: 'duplicate', name: 'Custom', logo: 'icons/custom.png', source_type: 'custom', source_id: sourceId },
+                { id: 'duplicate', name: 'Custom https://panel.test/private', logo: 'icons/custom.png', source_type: 'custom', source_id: sourceId },
                 { id: 'duplicate', name: 'Provider', logo: '//cdn.provider.test/icon.png', source_type: 'provider', source_id: providerId }
             ]);
             const req = { protocol: 'https', get: () => 'manager.test', app: { get: () => false }, query: {}, user: { id: 2, is_admin: false } };
@@ -55,12 +55,16 @@ describe('EPG Controller', () => {
             const rows = res.json.mock.calls[0][0];
             expect(rows).toHaveLength(2);
             expect(rows.map(row => row.id)).toEqual(['duplicate', 'duplicate']);
+            expect(rows[0].name).toBe('Custom [redacted]');
+            const admin = { json: vi.fn() };
+            await epgController.getEpgChannels({ ...req, user: { is_admin: true } }, admin);
+            expect(admin.json.mock.calls[0][0][0]).toMatchObject({ name: 'Custom https://panel.test/private', logo: 'icons/custom.png' });
             expect(rows[0]).not.toHaveProperty('source_id');
             expect(rows[1]).not.toHaveProperty('source_id');
             expect(await decryptClientGrant(rows[0].logo)).toMatchObject({ kind: 'image', epgChannelId: 'duplicate', epgSourceType: 'custom', epgSourceId: sourceId });
             expect(await decryptClientGrant(rows[1].logo)).toMatchObject({ kind: 'image', epgChannelId: 'duplicate', epgSourceType: 'provider', epgSourceId: providerId });
             epgService.loadAllEpgChannels.mockResolvedValue([
-                { id: 'duplicate', name: 'Provider', logo: '//cdn.provider.test/icon.png', source_type: 'provider', source_id: providerId },
+                { id: 'duplicate', name: 'Provider //panel.test/private', logo: '//cdn.provider.test/icon.png', source_type: 'provider', source_id: providerId },
                 ...Array.from({ length: 1000 }, (_, i) => ({ id: `other-${i}`, name: `Other ${i}`, logo: 'icons/other.png', source_type: 'custom', source_id: sourceId }))
             ]);
             const resourceFactory = vi.spyOn(clientResources, 'createEpgIconUrl');
@@ -69,6 +73,7 @@ describe('EPG Controller', () => {
             expect(resourceFactory).toHaveBeenCalledTimes(1);
             const suggested = suggestions.json.mock.calls[0][0].suggestions[0].epgChannel;
             expect(suggested).not.toHaveProperty('source_id');
+            expect(suggested.name).toBe('Provider [redacted]');
             expect(await decryptClientGrant(suggested.logo)).toMatchObject({ kind: 'image', epgChannelId: 'duplicate', epgSourceType: 'provider', epgSourceId: providerId });
         } finally { db.prepare('DELETE FROM providers WHERE id = ?').run(providerId); }
     });
@@ -179,7 +184,6 @@ describe('EPG Controller', () => {
                 await epgController.deleteEpgSource(req, res);
 
                 expect(res.status).toHaveBeenCalledWith(409);
-                expect(epgService.deleteEpgSourceData).not.toHaveBeenCalled();
                 expect(db.prepare('SELECT id FROM epg_sources WHERE id = ?').get(id)).toEqual({ id });
             } finally {
                 lock.release();
@@ -190,6 +194,7 @@ describe('EPG Controller', () => {
             const info = db.prepare('INSERT INTO epg_sources (name, url, enabled) VALUES (?, ?, ?)').run('To Delete', 'http://del.com', 1);
             const id = info.lastInsertRowid;
 
+            guide.prepare("INSERT INTO epg_channels (id,source_type,source_id) VALUES ('delete-test','custom',?)").run(id);
             const req = { user: { is_admin: true }, params: { id } };
             const res = { json: vi.fn() };
 
@@ -197,7 +202,7 @@ describe('EPG Controller', () => {
 
             const source = db.prepare('SELECT * FROM epg_sources WHERE id = ?').get(id);
             expect(source).toBeUndefined();
-            expect(epgService.deleteEpgSourceData).toHaveBeenCalledWith(id, 'custom');
+            expect(guide.prepare("SELECT id FROM epg_channels WHERE source_type = 'custom' AND source_id = ?").all(id)).toEqual([]);
             expect(res.json).toHaveBeenCalledWith({ success: true });
         });
     });

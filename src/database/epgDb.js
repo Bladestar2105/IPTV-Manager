@@ -1,3 +1,5 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import fs from 'fs';
 import { DATA_DIR, EPG_DB_PATH } from '../config/constants.js';
 import { openSqliteConnection } from './sqliteConnection.js';
@@ -7,6 +9,8 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 // Foreign keys on, WAL, shared busy_timeout: see src/database/sqliteConnection.js.
 const db = openSqliteConnection(EPG_DB_PATH);
+db.function('client_metadata_text', { deterministic: true }, sanitizeClientMetadataText);
+db.function('public_epg_id', { deterministic: true }, publicEpgId);
 
 export function initEpgDb() {
   try {
@@ -30,6 +34,7 @@ export function initEpgDb() {
         title TEXT,
         desc TEXT,
         lang TEXT,
+        guide_verified INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (channel_id, source_type, source_id, start),
         FOREIGN KEY (channel_id, source_type, source_id) REFERENCES epg_channels(id, source_type, source_id) ON DELETE CASCADE
       );
@@ -40,6 +45,22 @@ export function initEpgDb() {
 
       CREATE INDEX IF NOT EXISTS idx_epg_programs_source ON epg_programs(source_type, source_id);
       CREATE INDEX IF NOT EXISTS idx_epg_channels_source ON epg_channels(source_type, source_id);
+
+      -- A provider can assign the same XMLTV ID to several distinct streams.
+      -- Per-stream catch-up results must never become shared guide programmes.
+      CREATE TABLE IF NOT EXISTS epg_archive_programs (
+        provider_id INTEGER NOT NULL,
+        provider_channel_id INTEGER NOT NULL,
+        remote_stream_id INTEGER NOT NULL,
+        channel_id TEXT NOT NULL,
+        start INTEGER NOT NULL,
+        stop INTEGER NOT NULL,
+        title TEXT,
+        desc TEXT,
+        lang TEXT,
+        PRIMARY KEY (provider_id, provider_channel_id, remote_stream_id, channel_id, start)
+      );
+      CREATE INDEX IF NOT EXISTS idx_epg_archive_stop ON epg_archive_programs(stop);
 
       -- Orders the promotions of overlapping imports of the same source, so a
       -- slower run that started earlier cannot roll back a newer snapshot.
@@ -54,11 +75,17 @@ export function initEpgDb() {
       );
     `);
 
-    // Idempotent upgrade for a database created before claimed_seq existed.
-    const importStateColumns = db.pragma('table_info(epg_import_state)').map(column => column.name);
-    if (!importStateColumns.includes('claimed_seq')) {
-      db.exec('ALTER TABLE epg_import_state ADD COLUMN claimed_seq INTEGER NOT NULL DEFAULT 0');
-    }
+    db.transaction(() => {
+      // Older versions mixed XMLTV and per-stream history. Leave the default
+      // unverified even for late writes by older workers during an upgrade.
+      // Only a successful XMLTV promotion marks its own rows as verified.
+      if (!db.pragma('table_info(epg_programs)').some(column => column.name === 'guide_verified')) {
+        db.exec('ALTER TABLE epg_programs ADD COLUMN guide_verified INTEGER NOT NULL DEFAULT 0');
+      }
+      if (!db.pragma('table_info(epg_import_state)').some(column => column.name === 'claimed_seq')) {
+        db.exec('ALTER TABLE epg_import_state ADD COLUMN claimed_seq INTEGER NOT NULL DEFAULT 0');
+      }
+    }).immediate();
 
     // Rows written by the timestamp-based implementation carry a millisecond
     // value in promoted_seq while claimed_seq starts at 0. Lifting the counter

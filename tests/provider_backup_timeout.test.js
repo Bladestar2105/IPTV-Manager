@@ -52,6 +52,10 @@ beforeAll(async () => {
       res.on('close', () => clearTimeout(timer));
       return;
     }
+    if (req.url.startsWith('/challenge?')) {
+      res.writeHead(407, { 'proxy-authenticate': 'Digest realm="private-realm", nonce="private-nonce"' }).end();
+      return;
+    }
     if (req.url === '/blocked') {
       res.writeHead(403).end();
       return;
@@ -73,6 +77,18 @@ afterAll(async () => {
 });
 
 describe('provider backup failures', () => {
+  it('keeps upstream challenge headers and signed query values out of failover logs', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(fetchWithBackups(`${base}/challenge?signature=private-signature`, [], {})).rejects.toThrow('HTTP 407');
+      const logs = warn.mock.calls.flat().join(' ');
+      expect(logs).toContain('407');
+      expect(logs).not.toContain('private-');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('uses a working backup when the primary never sends headers', async () => {
     const result = await fetchWithBackups(`${base}/stalled`, [`${base}/backup`], {
       timeout: 100, signal: new AbortController().signal,

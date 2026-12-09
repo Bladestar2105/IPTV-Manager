@@ -1,3 +1,6 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
+import { guideChannelFields } from '../services/epgSelection.js';
+import { sanitizeClientMetadataText } from '../utils/clientResourcePolicy.js';
 import { createChannelIconUrl, rewriteClientMetadata } from '../services/clientResourceService.js';
 import db from '../database/db.js';
 import { immediateTransaction } from '../database/sqliteWrites.js';
@@ -109,7 +112,7 @@ export const playerApi = async (req, res) => {
       for (const c of stmt.iterate(...params)) {
         categories.push({
           category_id: String(c.id),
-          category_name: c.name,
+          category_name: sanitizeClientMetadataText(c.name),
           parent_id: 0,
           is_adult: c.is_adult || 0
         });
@@ -155,14 +158,14 @@ export const playerApi = async (req, res) => {
       const nowStr = now.toString();
       return streamJsonResponse(res, stmt, params, (ch, i) => {
         const iconUrl = createChannelIconUrl(req, user, ch.user_channel_id);
-        const displayName = ch.custom_name ? ch.custom_name : ch.name;
+        const displayName = sanitizeClientMetadataText(ch.custom_name || ch.name);
         return {
           num: i + 1,
           name: displayName,
           stream_type: 'live',
           stream_id: Number(ch.user_channel_id),
           stream_icon: iconUrl,
-          epg_channel_id: ch.manual_epg_id || ch.epg_channel_id || '',
+          epg_channel_id: publicEpgId(ch.manual_epg_id || ch.epg_channel_id || ''),
           added: nowStr,
           is_adult: ch.category_is_adult || 0,
           category_id: String(ch.user_category_id),
@@ -198,16 +201,16 @@ export const playerApi = async (req, res) => {
 
       const nowStr = now.toString();
       return streamJsonResponse(res, stmt, params, (ch, i) => {
-        const displayName = ch.custom_name ? ch.custom_name : ch.name;
+        const displayName = sanitizeClientMetadataText(ch.custom_name || ch.name);
         return {
           num: i + 1,
           name: displayName,
           stream_type: 'movie',
           stream_id: Number(ch.user_channel_id),
           stream_icon: createChannelIconUrl(req, user, ch.user_channel_id),
-          rating: ch.rating || '',
-          rating_5based: ch.rating_5based || 0,
-          added: ch.added || nowStr,
+          rating: sanitizeClientMetadataText(ch.rating),
+          rating_5based: Number(ch.rating_5based) || 0,
+          added: sanitizeClientMetadataText(ch.added) || nowStr,
           category_id: String(ch.user_category_id),
           container_extension: normalizeContainerExtension(ch.mime_type),
           custom_sid: null,
@@ -249,24 +252,24 @@ export const playerApi = async (req, res) => {
              } catch{}
         }
 
-        const displayName = ch.custom_name ? ch.custom_name : ch.name;
+        const displayName = sanitizeClientMetadataText(ch.custom_name || ch.name);
 
         return {
           num: i + 1,
           name: displayName,
           series_id: Number(ch.user_channel_id),
           cover: createChannelIconUrl(req, user, ch.user_channel_id),
-          plot: ch.plot || '',
-          cast: ch.cast || '',
-          director: ch.director || '',
-          genre: ch.genre || '',
-          releaseDate: ch.releaseDate || '',
-          last_modified: String(ch.last_modified ?? ch.added ?? ''),
-          rating: ch.rating || '',
-          rating_5based: ch.rating_5based || 0,
+          plot: sanitizeClientMetadataText(ch.plot),
+          cast: sanitizeClientMetadataText(ch.cast),
+          director: sanitizeClientMetadataText(ch.director),
+          genre: sanitizeClientMetadataText(ch.genre),
+          releaseDate: sanitizeClientMetadataText(ch.releaseDate),
+          last_modified: sanitizeClientMetadataText(String(ch.last_modified ?? ch.added ?? '')),
+          rating: sanitizeClientMetadataText(ch.rating),
+          rating_5based: Number(ch.rating_5based) || 0,
           backdrop_path: rewriteClientMetadata(req, user, { backdrop_path }, '', { channelId: ch.user_channel_id, providerId: ch.provider_id }).backdrop_path,
           youtube_trailer: rewriteClientMetadata(req, user, ch.youtube_trailer || '', 'youtube_trailer', { channelId: ch.user_channel_id, providerId: ch.provider_id }),
-          episode_run_time: ch.episode_run_time || '',
+          episode_run_time: sanitizeClientMetadataText(ch.episode_run_time),
           category_id: String(ch.user_category_id)
         };
       });
@@ -450,7 +453,7 @@ export const playerApi = async (req, res) => {
       if (!streamId) return res.json({epg_listings: []});
 
       const channel = db.prepare(`
-        SELECT pc.epg_channel_id, pc.tv_archive, pc.tv_archive_duration, map.epg_channel_id as manual_epg_id
+        SELECT pc.epg_channel_id, ${guideChannelFields}
         FROM authorized_user_channels uc
         JOIN provider_channels pc ON pc.id = uc.provider_channel_id
         JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -467,7 +470,7 @@ export const playerApi = async (req, res) => {
       if (!epgId) return res.json({epg_listings: []});
 
       // getEpgPrograms returns a synchronous SQLite iterator.
-      const programs = getEpgPrograms(epgId, limit);
+      const programs = getEpgPrograms(epgId, limit, { channel });
 
       const listings = [];
       // Use the shared EPG formatter for consistent flags and date fields.
@@ -485,7 +488,7 @@ export const playerApi = async (req, res) => {
       if (!streamId) return res.json({epg_listings: []});
 
       const channelQuery = db.prepare(`
-        SELECT pc.epg_channel_id, pc.tv_archive, pc.tv_archive_duration, map.epg_channel_id as manual_epg_id
+        SELECT pc.epg_channel_id, ${guideChannelFields}
         FROM authorized_user_channels uc
         JOIN provider_channels pc ON pc.id = uc.provider_channel_id
         JOIN user_categories cat ON cat.id = uc.user_category_id
@@ -518,7 +521,7 @@ export const playerApi = async (req, res) => {
       const epgId = channel.manual_epg_id || channel.epg_channel_id;
       if (!epgId) return res.json({epg_listings: []});
 
-      const programs = getEpgPrograms(epgId, limit, { includePast: true });
+      const programs = getEpgPrograms(epgId, limit, { includePast: true, channel });
       const listings = [];
       for (const p of programs) {
         listings.push(formatXtreamEpgListing(p, epgId, channel));
@@ -540,7 +543,7 @@ export const playerApi = async (req, res) => {
         const chunk = streamIds.slice(offset, offset + 900);
         const placeholders = chunk.map(() => '?').join(',');
         channels.push(...db.prepare(`
-          SELECT uc.id as user_channel_id, pc.epg_channel_id, pc.tv_archive, pc.tv_archive_duration, map.epg_channel_id as manual_epg_id
+          SELECT uc.id as user_channel_id, pc.epg_channel_id, ${guideChannelFields}
           FROM authorized_user_channels uc
           JOIN provider_channels pc ON pc.id = uc.provider_channel_id
           JOIN user_categories cat ON cat.id = uc.user_category_id

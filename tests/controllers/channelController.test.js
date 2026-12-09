@@ -726,6 +726,40 @@ describe('Channel Controller - createUserCategory', () => {
         expect(res.json).toHaveBeenCalledWith({ success: true, deleted: 1 });
     });
 
+    it('preserves ownership checks, responses and audit events for single category deletion', () => {
+        const { categoryId } = addAssignment(2);
+        const remove = id => {
+            const res = response();
+            channelController.deleteUserCategory({
+                params: { id: String(categoryId) },
+                user: { id, is_admin: false, username: 'user' }, ip: '127.0.0.1'
+            }, res);
+            return res;
+        };
+        expect(remove(3).status).toHaveBeenCalledWith(403);
+        expect(remove(2).json).toHaveBeenCalledWith({ success: true });
+        expect(remove(2).status).toHaveBeenCalledWith(404);
+        expect(db.prepare('SELECT action FROM security_logs WHERE details = ?').all(`User user deleted category ${categoryId}`))
+            .toEqual([{ action: 'category_deleted' }]);
+    });
+
+    it('keeps the assigned channels if deleting a single category fails', () => {
+        const { categoryId, assignmentId } = addAssignment(2);
+        const res = response();
+        db.exec(`CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON user_categories
+          BEGIN SELECT RAISE(ABORT, 'category delete failed'); END`);
+        try {
+            channelController.deleteUserCategory({
+                params: { id: String(categoryId) },
+                user: { id: 2, is_admin: false, username: 'user' }, ip: '127.0.0.1'
+            }, res);
+
+            expect(res.status).toHaveBeenCalledWith(500);
+            expect(db.prepare('SELECT user_category_id FROM user_channels WHERE id = ?').get(assignmentId))
+                .toEqual({ user_category_id: categoryId });
+        } finally { db.exec('DROP TRIGGER fail_delete'); }
+    });
+
     it('rejects unknown bulk category IDs without deleting a valid category', () => {
         const category = addAssignment(2).categoryId;
         const res = response();

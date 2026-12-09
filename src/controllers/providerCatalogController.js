@@ -1,3 +1,4 @@
+import { publicEpgId } from '../utils/clientEpgId.js';
 import { rewriteClientMetadata } from '../services/clientResourceService.js';
 import db from '../database/db.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
@@ -20,8 +21,12 @@ export const getProviderChannels = (req, res) => {
       ? '*'
       : 'id, provider_id, remote_stream_id, name, original_category_id, logo, stream_type, epg_channel_id, original_sort_order, tv_archive, tv_archive_duration, mime_type, rating, rating_5based, added, plot, "cast", director, genre, releaseDate, youtube_trailer, episode_run_time';
 
-    const visibleChannels = rows => canViewChannelMetadata ? rows
-      : rewriteClientMetadata(req, req.user, rows, '', { baseUrl: provider.url, providerId });
+    const visibleChannels = rows => {
+      if (req.user.is_admin) return rows;
+      for (const row of rows) row.epg_channel_id = publicEpgId(row.epg_channel_id);
+      return canViewChannelMetadata ? rows
+        : rewriteClientMetadata(req, req.user, rows, '', { baseUrl: provider.url, providerId });
+    };
 
     if (page || limit || search) {
       const pageNum = parseInt(page) || 1;

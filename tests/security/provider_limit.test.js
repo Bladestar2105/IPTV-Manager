@@ -12,15 +12,10 @@ vi.mock('dotenv', () => ({
     config: vi.fn()
 }));
 
-// Mock fluent-ffmpeg
-vi.mock('fluent-ffmpeg', () => ({
-    default: vi.fn(() => ({
-        inputFormat: vi.fn().mockReturnThis(),
-        outputOptions: vi.fn().mockReturnThis(),
-        on: vi.fn().mockReturnThis(),
-        pipe: vi.fn()
-    })),
-    setFfmpegPath: vi.fn()
+// These suites exercise reservation, not the native encoder.
+vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
+    ...await original(),
+    sendTransportTranscode: vi.fn()
 }));
 
 // Mock fetch
@@ -45,7 +40,7 @@ vi.mock('../../src/database/db.js', () => ({
         prepare: vi.fn((query) => {
             if (query.includes('user_channels')) {
                 return {
-                    get: vi.fn().mockImplementation((streamId, userId) => {
+                    get: vi.fn().mockImplementation((streamId) => {
                         // Return based on streamId to test different scenarios
                         const base = {
                             user_channel_id: 1,
