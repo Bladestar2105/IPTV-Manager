@@ -91,6 +91,13 @@ describe('application wiring smoke checks', () => {
     expect(workflow).toMatch(/name: Push verified Docker image\n\s+if: github.event_name != 'pull_request'/);
   });
 
+  it('tests with the Ubuntu FFmpeg package before publishing', () => {
+    const workflow = readRepoFile('.github/workflows/package.yml');
+    const validate = workflow.slice(workflow.indexOf('  validate:'), workflow.indexOf('  build-docker:'));
+    expect(validate).toContain('FFMPEG_BIN: /usr/bin/ffmpeg');
+    expect(validate).toMatch(/apt-get install [^\n]*\bffmpeg\b[\s\S]*npm ci/);
+  });
+
   it('uses the Alpine FFmpeg package before installing production npm dependencies', () => {
     const dockerfile = readRepoFile('Dockerfile');
 
