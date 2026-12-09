@@ -369,10 +369,6 @@ export function requireLinkedConnection(connectionId) {
     const connection=loadConnection(connectionId);
     if (connection) requireLinkedAccount(connection);
 }
-export function connectionProvider(connectionId) {
-    const connection=loadConnection(connectionId);
-    return connection ? providerOf(connection) : null;
-}
 export function allowsUnattendedWork(connectionId) {
     const connection=loadConnection(connectionId);
     return connection ? adapterFor(connection).allowsUnattended !== false : false;

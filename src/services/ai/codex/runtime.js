@@ -8,7 +8,7 @@ import { codexConfig, versionSupported, VERSION_TOKEN, DISABLED_CODEX_FEATURES, 
 import { accountRow } from './identity.js';
 import { resolveIsolation, wrapCommand, resolveCodexBinary, unsafeLauncherMounts } from './isolation.js';
 import { createClient, codexError } from './protocol.js';
-import { hydrate, seal, clearPlaintext, identityPaths, identityProcessAlive } from './credentials.js';
+import { hydrate, seal, clearPlaintext, identityProcessAlive } from './credentials.js';
 
 const LEASE_TTL_MS = 60000;
 const HEARTBEAT_MS = 20000;
@@ -430,8 +430,6 @@ export async function shutdownRuntimes({ timeoutMs = SHUTDOWN_WAIT_MS } = {}) {
     // The release runs in a continuation of `exited`; let it settle.
     await new Promise(resolve => { const timer = setImmediate(resolve); timer.unref?.(); });
 }
-
-export function identityDirectories(ownerKey, connectionId) { return identityPaths(ownerKey, connectionId); }
 
 // Installed only once a runtime actually exists, so a host with the adapter
 // disabled keeps Node's default signal behavior untouched. On a signal the
