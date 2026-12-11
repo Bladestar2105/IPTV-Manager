@@ -1022,8 +1022,6 @@ async function loadUsers() {
     list.appendChild(li);
   });
 
-  // Populate provider user select
-  updateProviderUserSelect(users);
   updateExportUserSelect(users);
   updateCopyUserSelect(users);
 }
@@ -1060,20 +1058,6 @@ function updateCopyUserSelect(users) {
     select.appendChild(opt);
   });
 
-  if (currentVal) select.value = currentVal;
-}
-
-function updateProviderUserSelect(users) {
-  const select = document.getElementById('provider-user-select');
-  if (!select) return;
-  const currentVal = select.value;
-  select.innerHTML = `<option value="">${t('selectUserPlaceholder')}</option>`;
-  users.forEach(u => {
-    const opt = document.createElement('option');
-    opt.value = u.id;
-    opt.textContent = u.username;
-    select.appendChild(opt);
-  });
   if (currentVal) select.value = currentVal;
 }
 

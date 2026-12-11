@@ -14,8 +14,6 @@ vi.mock('../src/database/db.js', () => ({ default: memDb, initDb: vi.fn(), openD
 vi.mock('../src/utils/network.js', async importOriginal => ({
   ...(await importOriginal()), fetchSafe }));
 vi.mock('../src/utils/crypto.js', () => ({ decrypt: value => value, encrypt: value => value }));
-const { parseM3uStream } = vi.hoisted(() => ({ parseM3uStream: vi.fn() }));
-vi.mock('../src/utils/playlistParser.js', () => ({ parseM3uStream }));
 vi.mock('../src/services/logoResolver.js', () => ({ prePopulateProviderIconCache: vi.fn() }));
 vi.mock('../src/services/ai/syncHistory.js', () => ({
   captureSyncSnapshot: () => null,
@@ -133,7 +131,6 @@ describe('sync status reporting', () => {
       'sync_configs', 'providers', 'users',
     ]) memDb.prepare(`DELETE FROM ${table}`).run();
     vi.clearAllMocks();
-    parseM3uStream.mockResolvedValue({ isM3u: false });
     hooks.beforeSeries = null;
     xtreamState.channels = null;
     xtreamState.error = aborted();
@@ -287,29 +284,101 @@ describe('sync status reporting', () => {
     expect(states.map(s => s.stream_type)).not.toContain('series');
   });
 
-  it('does not report player_api failures for an M3U playlist provider', async () => {
-    // A playlist provider has no player_api endpoint. Calling it anyway made
-    // every otherwise perfect run a permanent 'partial' with an error string in
-    // the admin UI.
-    xtreamState.error = aborted();
+  const live = 'live/news.ts', movie = 'movie/film.mp4', series = 'series/show.ts';
+  async function syncPlaylist(...paths) {
+    const body = '#EXTM3U\n' + paths.map(path => `#EXTINF:-1,${path}\nhttp://cdn.example/${path}\n`).join('');
     fetchSafe.mockImplementation(async url => {
-      if (url.includes('player_api.php')) throw new Error('should not be called for an M3U provider');
-      return { ok: true, status: 200, headers: { get: () => 'application/x-mpegurl' }, body: Readable.from(['#EXTM3U\n']) };
+      if (url.includes('player_api.php')) throw aborted();
+      return { ok: true, status: 200, body: Readable.from([body]) };
     });
-    parseM3uStream.mockImplementation(async stream => {
-      for await (const chunk of stream) void chunk;
-      return {
-      isM3u: true,
-      channels: [{ name: 'Ch', url: 'http://panel.example/a.ts', stream_type: 'live', category_id: 1 }],
-      categories: [{ category_id: 1, category_name: 'News', category_type: 'live' }],
-      };
-    });
-
     const result = await performSync(7, 1, { mode: 'manual', actor });
-
     expect(result.status).toBe('success');
     expect(result.errorMessage).toBeNull();
-    expect(logs()[0].status).toBe('success');
+    expect(logs().at(-1).status).toBe('success');
+  }
+
+  function assignLiveChannel() {
+    memDb.exec(`
+      INSERT INTO user_categories (id,user_id,name,type) VALUES (10,1,'Personal','live');
+      INSERT INTO user_channels (user_category_id,provider_channel_id,assignment_origin)
+        SELECT 10,id,'manual' FROM provider_channels WHERE stream_type='live';
+    `);
+  }
+
+  const assigned = () => memDb.prepare(`SELECT uc.*,pc.name FROM user_channels uc
+    JOIN provider_channels pc ON pc.id=uc.provider_channel_id WHERE uc.user_category_id=10`).get();
+
+  it('preserves a manual live assignment through an empty M3U section and resets on recovery', async () => {
+    await syncPlaylist(live, movie, series);
+    // Simulate older playlist entries with no source marker.
+    memDb.exec("UPDATE provider_channels SET metadata=json_remove(metadata,'$._catalog_source')");
+    assignLiveChannel();
+    const original = assigned();
+    expect(original.assignment_origin).toBe('manual');
+
+    await syncPlaylist(movie);
+    expect(assigned()).toEqual(original);
+    await syncPlaylist(live, movie, series);
+    await syncPlaylist(movie);
+    expect(assigned()).toEqual(original);
+    await syncPlaylist(movie);
+    expect(assigned()).toBeUndefined();
+    expect(memDb.prepare('SELECT name FROM provider_channels').all()).toEqual([{ name: movie }]);
+  });
+
+  it('requires two complete empty M3U snapshots per type and ignores failed downloads', async () => {
+    await syncPlaylist(live, movie, series);
+    const names = () => memDb.prepare('SELECT name FROM provider_channels ORDER BY name').all().map(row => row.name);
+    await syncPlaylist(live, series);
+    routeFetch({});
+    expect((await performSync(7, 1, { mode: 'manual', actor })).status).toBe('error');
+    expect(names()).toEqual([live, movie, series]);
+    await syncPlaylist(live);
+    expect(names()).toEqual([live, series]);
+    await syncPlaylist(live);
+    expect(names()).toEqual([live]);
+  });
+
+  async function apiSync(rows, movies = []) {
+    routeFetch({ get_live_streams: rows, get_live_categories: [], get_vod_streams: movies,
+      get_vod_categories: [], get_series: [], get_series_categories: [] });
+    expect((await performSync(7, 1, { mode: 'manual', actor })).status).toBe('success');
+  }
+
+  it('keeps API assignments when a stream ID matches the playlist hash of its own URL', async () => {
+    const api = { stream_id: 12572943, name: 'API live',
+      metadata: { original_url: 'http://cdn.example/live/news.ts', _catalog_source: 'm3u' } };
+    await apiSync([api]);
+    assignLiveChannel();
+    const original = assigned();
+    expect(original.name).toBe('API live');
+    await apiSync([{ ...api, name: 'Renamed' }]);
+    expect(assigned()).toEqual({ ...original, name: 'Renamed' });
+    await syncPlaylist('live/other.ts');
+    expect(assigned()).toEqual({ ...original, name: 'Renamed' });
+  });
+
+  it('isolates fallback and API rows, including colliding IDs and empty counters', async () => {
+    const api = { stream_id: 101, name: 'API live', original_url: 'http://cdn.example/alternate.ts' };
+    await apiSync([api], [{ stream_id: 102, name: 'API movie' }]);
+    await apiSync([api]);
+    await syncPlaylist(live, movie);
+    const lookup = id => memDb.prepare('SELECT name FROM provider_channels WHERE remote_stream_id=?').get(id)?.name;
+    expect(lookup(101)).toBe('API live');
+    const id = 12572943; // Legacy URL hash of http://cdn.example/live/news.ts
+    expect(lookup(id)).toBe(live);
+    await syncPlaylist(live);
+    await apiSync([api, { stream_id: id, name: 'API collision' }]);
+    expect(lookup(id)).toBe(live);
+    expect(lookup(102)).toBeUndefined();
+    expect(memDb.prepare('SELECT id FROM provider_channels WHERE name=?').get(movie)).toBeDefined();
+    await syncPlaylist(movie);
+    await syncPlaylist(movie);
+    expect(lookup(id)).toBeUndefined();
+    await apiSync([api, { stream_id: id, name: 'API collision' }]);
+    await syncPlaylist(live);
+    expect(lookup(id)).toBe('API collision');
+    expect(lookup(101)).toBe('API live');
   });
 
   it('reports a fully delivered catalog as success', async () => {
@@ -328,6 +397,21 @@ describe('sync status reporting', () => {
     expect(result.status).toBe('success');
     expect(logs()[0].status).toBe('success');
     expect(config().last_sync).toBeGreaterThanOrEqual(startedAt);
+  });
+
+  it('counts wrong-owner and wrong-type targets once and excludes unassigned mappings', async () => {
+    memDb.exec(`
+      INSERT INTO user_categories (id,user_id,name,type) VALUES (10,2,'Foreign','live'),(11,1,'Movies','movie');
+      INSERT INTO category_mappings (provider_id,user_id,provider_category_id,user_category_id,category_type)
+        VALUES (7,1,1,10,'live'),(7,1,2,11,'live'),(7,1,3,NULL,'live');
+    `);
+    const warn = vi.spyOn(console, 'warn');
+    try {
+      await syncPlaylist(live);
+      expect(warn).toHaveBeenCalledWith('Ignored 2 invalid category mapping target(s) for provider 7');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('refuses a cross-owner run whose approval was revoked while fetching', async () => {

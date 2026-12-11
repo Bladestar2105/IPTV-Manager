@@ -1,5 +1,5 @@
 import db from '../../database/db.js';
-import { buildContext, ownerKey, targetUser, safeText, fail, hash, checkReferences, checkMetadataReferences, verifyEpg, sourceDescription, prunePrivateRecords, RETENTION_MS, iterateEditableChannels, publicChannel, reference, channelRecord, allowedEpgChannels, MAX_CANDIDATES } from './context.js';
+import { buildContext, ownerKey, targetUser, safeText, fail, hash, checkReferences, positiveId, verifyEpg, sourceDescription, prunePrivateRecords, RETENTION_MS, iterateEditableChannels, publicChannel, reference, allowedEpgChannels, MAX_CANDIDATES } from './context.js';
 import { createProposal, getProposal } from './proposals.js';
 import { proposalSchema } from './proposalContract.js';
 import { getConversation, saveConversation, saveEnrichment, getEnrichment } from './library.js';
@@ -58,15 +58,15 @@ export function compactFeatureResult(result) {
 function checkResultReferences(actor,userId,auth) {
   if(!auth.refs_hash) return checkReferences(actor,userId,auth.refs);
   if(!Array.isArray(auth.refs)||auth.refs.length>MAX_CANDIDATES*3) fail('AI_INVALID_RESULT');
-  const hashes=auth.refs.map(ref=>{
+  const metadata=auth.metadata_hashes;
+  if(metadata!==undefined && (!Array.isArray(metadata)||metadata.length!==auth.refs.length||
+    metadata.some(value=>value!==null&&(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value))))) fail('AI_INVALID_RESULT');
+  const refs=auth.refs.map((ref,index)=>{
     if(!Array.isArray(ref)||ref.length!==3||!Number.isInteger(ref[2])||ref[2]<0||ref[2]>3) fail('AI_INVALID_RESULT');
-    return hash(channelRecord(actor,userId,ref[0],{assignmentId:ref[1],editing:Boolean(ref[2]&1),allowHidden:Boolean(ref[2]&2)}));
+    return {channel_id:ref[0],assignment_id:ref[1],editing:Boolean(ref[2]&1),allow_hidden:Boolean(ref[2]&2),
+      metadata_hash:metadata?.[index]??undefined};
   });
-  if(hash(hashes)!==auth.refs_hash) fail('AI_STALE_SOURCE',409);
-  if(auth.metadata_hashes!==undefined) {
-    if(!Array.isArray(auth.metadata_hashes)||auth.metadata_hashes.length!==auth.refs.length||auth.metadata_hashes.some(value=>value!==null&&(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value)))) fail('AI_INVALID_RESULT');
-    checkMetadataReferences(auth.refs.flatMap((ref,index)=>auth.metadata_hashes[index]===null?[]:[{channel_id:ref[0],metadata_hash:auth.metadata_hashes[index]}]));
-  }
+  checkReferences(actor,userId,refs,{refsHash:auth.refs_hash});
 }
 function listModelItem(item,feature) {
   return {provider_channel_id:item.provider_channel_id,user_channel_id:item.user_channel_id,category_id:item.category_id,
@@ -358,8 +358,9 @@ export function authorizeResult(actor,payload,result) {
     if(!actor.is_admin||result.feature!=='diagnose'||payload.user_id!=null||!db.prepare('SELECT 1 FROM admin_users WHERE id=? AND is_active=1').get(actor.id)) fail('AI_FORBIDDEN',403);
     return result;
   }
-  const userId=targetUser(actor,payload.user_id??auth.user_id);
+  const userId=positiveId(payload.user_id??auth.user_id);
   if(userId!==auth.user_id) fail('AI_FORBIDDEN',403);
+  // Both reference formats validate the current target user, even for an empty result.
   checkResultReferences(actor,userId,auth);
   if(auth.epg_catalog_hash && hash(allowedEpgChannels(actor,userId))!==auth.epg_catalog_hash) fail('AI_STALE_SOURCE',409);
   verifyEpgProgramCatalog(actor,userId,auth.epg_program_evidence);

@@ -310,12 +310,11 @@ describe('fetchSafe', () => {
     await fetchSafe(httpsUrl);
     const httpsCallArgs = fetch.mock.calls[0][1];
     const httpsAgentFn = httpsCallArgs.agent;
-    const mockParsedHttpsUrl = new URL(httpsUrl);
 
     // HTTP and HTTPS URLs must select distinct protocol-specific agents.
 
     const agentForHttp = httpsAgentFn(new URL('http://test.com'));
-    const agentForHttps = httpsAgentFn(new URL('https://test.com'));
+    const agentForHttps = httpsAgentFn(new URL(httpsUrl));
 
     expect(agentForHttp).not.toBe(agentForHttps);
   });

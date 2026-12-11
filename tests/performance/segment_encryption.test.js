@@ -5,7 +5,6 @@ import { Readable } from 'node:stream';
 import app from '../../src/app.js';
 import db, { initDb } from '../../src/database/db.js';
 import { encrypt } from '../../src/utils/crypto.js';
-import * as helpers from '../../src/utils/helpers.js';
 import fetch from 'node-fetch';
 
 vi.mock('../../src/utils/helpers.js', async original => ({

@@ -88,7 +88,7 @@ describe('SSRF Protection', () => {
         callback(null, '192.168.1.50', 4);
       });
 
-      safeLookup('nas.local', {}, (err, address, family) => {
+      safeLookup('nas.local', {}, err => {
         expect(err).toBeDefined();
         expect(err.message).toContain('unsafe IP');
         done();
@@ -100,7 +100,7 @@ describe('SSRF Protection', () => {
         callback(null, '127.0.0.1', 4);
       });
 
-      safeLookup('localhost', {}, (err, address, family) => {
+      safeLookup('localhost', {}, err => {
         expect(err).toBeDefined();
         expect(err.message).toContain('unsafe IP');
         done();

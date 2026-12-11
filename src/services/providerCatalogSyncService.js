@@ -19,6 +19,25 @@ const readCatalogJson = response => readBodyWithLimit(response, {
   as: 'json', timeoutMs: CATALOG_BODY_TIMEOUT_MS, maxBytes: CATALOG_BODY_MAX_BYTES,
 });
 
+// Keep the URL hash used by existing playlists so their assignments retain the same IDs.
+function playlistStreamId(url) {
+  let hash = 0;
+  for (let i = 0; i < url.length; i++) hash = (31 * hash + url.charCodeAt(i)) | 0;
+  return Math.abs(hash);
+}
+
+export function isPlaylistChannel(row) {
+  if (typeof row.metadata !== 'string' || !row.metadata.includes('"original_url"')) return false;
+  try {
+    const { _catalog_source: source, original_url: url } = JSON.parse(row.metadata);
+    if (source === 'm3u' || source === 'xtream') return source === 'm3u';
+    // Older rows predate the source marker. A URL alone could also come from the API.
+    return typeof url === 'string' && playlistStreamId(url) === Number(row.remote_stream_id);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Human readable summary of the sections a catalog fetch could not deliver.
  * Used for sync_logs.error_message, so it must stay short and free of URLs.
@@ -79,7 +98,7 @@ export async function fetchProviderCatalog(provider) {
   }
 
   // 1. Live & M3U Fallback
-  let m3uMode = false;
+  let playlistCounts = null;
   let liveChans = [];
   let liveFetchComplete = false;
   try {
@@ -133,19 +152,11 @@ export async function fetchProviderCatalog(provider) {
             console.debug('  Detected M3U Playlist');
             // Map to Xtream format
             liveChans = parsed.channels.map((ch, idx) => {
-              // Generate a stable integer ID from URL
-              let hash = 0;
-              for (let i = 0; i < ch.url.length; i++) {
-                hash = ((hash << 5) - hash) + ch.url.charCodeAt(i);
-                hash |= 0;
-              }
-              const streamId = Math.abs(hash);
-
               return {
                 num: idx + 1,
                 name: ch.name,
                 stream_type: ch.stream_type || 'live',
-                stream_id: streamId,
+                stream_id: playlistStreamId(ch.url),
                 stream_icon: ch.logo,
                 epg_channel_id: ch.epg_id,
                 category_id: ch.category_id,
@@ -163,7 +174,7 @@ export async function fetchProviderCatalog(provider) {
                 category_type: cat.category_type
               });
             });
-            m3uMode = true;
+            playlistCounts = { live: 0, movie: 0, series: 0 };
             liveFetchComplete = true;
           }
         } else {
@@ -176,7 +187,9 @@ export async function fetchProviderCatalog(provider) {
     // Normalize
     if (Array.isArray(liveChans)) {
       liveChans.forEach(c => {
-        if (!m3uMode) {
+        if (playlistCounts) {
+          playlistCounts[c.stream_type]++;
+        } else {
           c.stream_type = 'live';
           c.category_type = 'live';
         }
@@ -186,9 +199,9 @@ export async function fetchProviderCatalog(provider) {
 
     if (!liveFetchComplete) {
       fail('live', apiError || new Error('live stream list unavailable'));
-    } else if (m3uMode) {
-      // An M3U playlist carries its categories inline; there is no second call.
-      markComplete('live', liveChans.length);
+    } else if (playlistCounts) {
+      // Categories are inline. An absent section is an empty snapshot of that type.
+      for (const [type, count] of Object.entries(playlistCounts)) markComplete(type, count);
     } else {
       // Only a list *and* its categories make the type safe to clean up.
       try {
@@ -202,8 +215,8 @@ export async function fetchProviderCatalog(provider) {
   // An M3U playlist has no player_api endpoint. Calling it anyway produced two
   // guaranteed failures per run, which now turn an otherwise perfect sync into
   // a permanent 'partial' with an error message in the admin UI.
-  if (m3uMode) {
-    return { allChannels, allCategories, completeStreamTypes, snapshotStates, failures };
+  if (playlistCounts) {
+    return { allChannels, allCategories, completeStreamTypes, snapshotStates, failures, m3uMode: true };
   }
 
   try {

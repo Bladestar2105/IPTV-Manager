@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, afterAll, describe, it, expect } from 'vitest';
+import { beforeAll, beforeEach, afterAll, describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -180,6 +180,56 @@ describe('authorized AI features', () => {
     expect(() => authorizeResult(other,{feature:'list'},result)).toThrow();
     db.prepare('UPDATE user_channels SET authorization_revoked=1 WHERE id=1101').run();
     expect(() => authorizeResult(user,{feature:'list'},result)).toThrow();
+  });
+  it.each(['list','search'])('prepares channel lookups once per compact %s result while rechecking all current grants',async feature=>{
+    const {buildContext}=await import('../src/services/ai/context.js');
+    const {compactFeatureResult}=await import('../src/services/ai/features.js');
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1998)
+      INSERT INTO provider_channels(id,provider_id,remote_stream_id,name) SELECT 2000+i,801,2000+i,'Live '||i FROM n;
+      INSERT INTO user_channels(id,user_category_id,provider_channel_id,sort_order)
+        SELECT id+2000,1001,id,id FROM provider_channels WHERE id>2000;`);
+    const {refs}=buildContext(user,{feature,full_list:true});
+    expect(refs).toHaveLength(2000);
+    const result=compactFeatureResult({feature,_authorization:{owner_key:'user:701',user_id:701,refs}});
+    const prepare=vi.spyOn(db,'prepare');
+    try {
+      authorizeResult(user,{feature},result);
+      expect(prepare.mock.calls.length).toBeLessThanOrEqual(3);
+      const [lookup]=prepare.mock.calls.find(([sql])=>sql.includes('@channelId'));
+      const plan=db.prepare('EXPLAIN QUERY PLAN '+lookup).all({userId:701,channelId:901,assignmentId:1101});
+      expect(plan.map(step=>step.detail).join(' | ')).not.toMatch(/\bSCAN uc\b/);
+    } finally { prepare.mockRestore(); }
+    db.exec('UPDATE user_channels SET authorization_revoked=1 WHERE id=5998');
+    expect(()=>authorizeResult(user,{feature},result)).toThrow(/AI_SOURCE_UNAVAILABLE/);
+  });
+  it('rechecks the target user even when a result has no channel references',async()=>{
+    const {compactFeatureResult}=await import('../src/services/ai/features.js');
+    const result={feature:'list',_authorization:{owner_key:'user:701',user_id:701,refs:[]}};
+    db.exec('UPDATE users SET is_active=0 WHERE id=701');
+    expect(()=>authorizeResult(user,{feature:'list'},result)).toThrow(/AI_FORBIDDEN/);
+    compactFeatureResult(result);
+    expect(()=>authorizeResult(user,{feature:'list'},result)).toThrow(/AI_FORBIDDEN/);
+  });
+  it('keeps compact read and edit flags, ordered hashes and aligned movie metadata separate',async()=>{
+    const {buildContext,channelRecord,reference}=await import('../src/services/ai/context.js');
+    const {compactFeatureResult}=await import('../src/services/ai/features.js');
+    db.exec(`UPDATE user_channels SET is_hidden=1 WHERE id=1101;
+      UPDATE provider_channels SET stream_type='movie',rating='8' WHERE id=902;`);
+    const hidden=reference(channelRecord(user,701,901,{editing:true,allowHidden:true}),true,true);
+    const visible=reference(channelRecord(user,701,902));
+    const [movie]=buildContext(user,{feature:'list',channel_ids:[902]}).refs;
+    const result=compactFeatureResult({feature:'list',_authorization:{owner_key:'user:701',user_id:701,refs:[hidden,visible,movie]}});
+    const check=()=>authorizeResult(user,{feature:'list'},result);
+    expect(check).not.toThrow();
+    const {refs}=result._authorization;
+    refs[0][2]=2;
+    expect(check).toThrow(/AI_SOURCE_UNAVAILABLE/);
+    refs[0][2]=3;
+    refs.reverse();
+    expect(check).toThrow(/AI_STALE_SOURCE/);
+    refs.reverse();
+    db.exec("UPDATE provider_channels SET rating='9' WHERE id=902");
+    expect(check).toThrow(/AI_STALE_SOURCE/);
   });
   it('keeps read and edit permissions separate when checking a mixed batch',async()=>{
     const {channelRecord,reference,checkReferences}=await import('../src/services/ai/context.js');

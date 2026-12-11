@@ -34,7 +34,7 @@ describe('Crypto Failure Handling', () => {
 
         try {
             result = encrypt(secret);
-        } catch (e) {
+        } catch {
             // Expected
         }
 

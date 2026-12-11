@@ -1,4 +1,6 @@
 node_modules/
+.kimetsu/
+.fastembed_cache/
 .env
 db.sqlite
 epg.db*

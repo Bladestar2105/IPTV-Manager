@@ -71,9 +71,9 @@ export function createMaintenanceQueue(database, runners) {
           }
           const timestamp = now();
           const inserted = database.prepare(`INSERT INTO maintenance_jobs
-            (actor_id,token_version,type,target_id,user_id,options,snapshot,dedupe_key,created_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?)`).run(actor.id,actor.token_version,spec.type,spec.target_id,userId,
-            JSON.stringify(options),JSON.stringify(snapshot),key,timestamp,timestamp);
+            (actor_id,token_version,type,target_id,user_id,options,snapshot,dedupe_key,created_at,updated_at,available_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(actor.id,actor.token_version,spec.type,spec.target_id,userId,
+            JSON.stringify(options),JSON.stringify(snapshot),key,timestamp,timestamp,timestamp);
           row = database.prepare('SELECT * FROM maintenance_jobs WHERE id=?').get(inserted.lastInsertRowid);
         }
         jobs.push(publicJob(row));
@@ -99,7 +99,8 @@ export function createMaintenanceQueue(database, runners) {
         WHERE status NOT IN ('queued','running') AND updated_at < ? LIMIT 100)`)
         .run(timestamp-7*86400);
       if (database.prepare("SELECT id FROM maintenance_jobs WHERE status='running'").get()) return null;
-      const row = database.prepare("SELECT * FROM maintenance_jobs WHERE status='queued' AND available_at <= ? ORDER BY id LIMIT 1").get(timestamp);
+      // A retry can already be due on the next tick. Let older ready work go first.
+      const row = database.prepare("SELECT * FROM maintenance_jobs WHERE status='queued' AND available_at <= ? ORDER BY available_at,id LIMIT 1").get(timestamp);
       if (!row) return null;
       database.prepare("UPDATE maintenance_jobs SET status='running',updated_at=?,lease_until=? WHERE id=?")
         .run(timestamp,timestamp+900,row.id);
@@ -142,14 +143,16 @@ export function createMaintenanceQueue(database, runners) {
         try { await services.updateProviderEpg(job.target_id); }
         catch (e) {
           status = 'partial';
+          let epgWarning = 'EPG update failed';
           if (e.code === 'EPG_UPDATE_LOCKED') {
             try {
               await enqueue(actor,[{type:'provider_epg',target_id:job.target_id}]);
-              result.warning = 'Catalog synchronized; EPG update queued';
+              epgWarning = 'EPG update queued';
             } catch {
-              result.warning = 'Catalog synchronized; EPG update could not be queued';
+              epgWarning = 'EPG update could not be queued';
             }
-          } else result.warning = 'Catalog synchronized; EPG update failed';
+          }
+          result.warning = `${result.warning || 'Catalog synchronized'}; ${epgWarning}`;
         }
       } else if (job.type === 'epg_source') {
         await services.updateEpgSource(job.target_id,options.skip_prune);

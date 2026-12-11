@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'fs';
-import path from 'path';
 
 // Temp paths must be writable outside Docker too.
 const TEST_EPG_DIR = '/tmp/iptv-manager-temp_epg_cat';

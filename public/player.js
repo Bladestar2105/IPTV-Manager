@@ -26,6 +26,7 @@
   // Keep the displayed window and the window used for live titles.
   let epgSchedule = null;
   let liveSchedule = null;
+  const timelineRows = [];
   let pendingEpg = null;
   let activeStream = null;
   let playbackGeneration = 0;
@@ -224,8 +225,10 @@ function escapeHtml(unsafe) {
   setInterval(function() {
     updateClock();
     if (currentType === 'live') {
+      var now = Math.floor(Date.now() / 1000);
       updateCurrentTimeLine();
-      updateNowPlayingInfo();
+      refreshTimelinePrograms(now);
+      updateNowPlayingInfo(now);
     }
   }, 30000);
 
@@ -989,6 +992,20 @@ function escapeHtml(unsafe) {
     return Object.assign({}, channel, { url: url.href, container_extension: 'm3u8', archiveProgram: program });
   }
 
+  // Keep the loaded page, scroll position and keyboard focus across programme changes.
+  function refreshTimelinePrograms(now) {
+    for (const { channel, label, bars } of timelineRows) {
+      const title = getCurrentProgram(channel.epg_id, now)?.title || '';
+      if (label.textContent !== title) label.textContent = title;
+      for (const { bar, program } of bars) {
+        let className = 'program-bar';
+        if (program.stop <= now) className += canReplay(channel, program, now) ? ' catchup' : ' past';
+        else if (program.start <= now) className += ' current';
+        if (bar.className !== className) bar.className = className;
+      }
+    }
+  }
+
   function renderTimeline() {
     var catId = catSelect.value;
     var search = searchInput.value.toLowerCase();
@@ -998,6 +1015,7 @@ function escapeHtml(unsafe) {
       return (!catId || s.group === catId) && (!search || s.name.toLowerCase().includes(search));
     });
 
+    timelineRows.length = 0;
     sidebarEl.innerHTML = '';
     epgRowsEl.innerHTML = '';
     timeHeaderEl.innerHTML = '';
@@ -1026,7 +1044,6 @@ function escapeHtml(unsafe) {
 
     var fragSidebar = document.createDocumentFragment();
     var fragRows = document.createDocumentFragment();
-    var now = Math.floor(Date.now() / 1000);
     var renderLimit = getCatalogRenderLimit(200);
 
     currentChannels.slice(0, renderLimit).forEach(function(ch) {
@@ -1055,13 +1072,9 @@ function escapeHtml(unsafe) {
 
       // Show current program under channel name
       var programs = epgSchedule?.[ch.epg_id] || [];
-      var currentProg = getCurrentProgram(ch.epg_id, now);
-      if (currentProg) {
-        var epgNow = document.createElement('div');
-        epgNow.className = 'channel-epg-now';
-        epgNow.textContent = currentProg.title;
-        nameContainer.appendChild(epgNow);
-      }
+      var epgNow = document.createElement('div');
+      epgNow.className = 'channel-epg-now';
+      nameContainer.appendChild(epgNow);
 
       if (ch.tv_archive) {
         var catchupBadge = document.createElement('span');
@@ -1088,6 +1101,8 @@ function escapeHtml(unsafe) {
       var epgRow = document.createElement('div');
       epgRow.className = 'epg-row';
       epgRow.style.width = headerWidth + 'px';
+      const bars = [];
+      timelineRows.push({ channel: ch, label: epgNow, bars });
 
       programs.forEach(function(prog) {
         var progStart = Math.max(prog.start, timelineStart);
@@ -1102,14 +1117,7 @@ function escapeHtml(unsafe) {
         if (width < 2) return;
 
         var bar = document.createElement('div');
-        bar.className = 'program-bar';
-        if (prog.start <= now && prog.stop > now) {
-          bar.classList.add('current');
-        } else if (canReplay(ch, prog, now)) {
-          bar.classList.add('catchup');
-        } else if (prog.stop <= now) {
-          bar.classList.add('past');
-        }
+        bars.push({ bar, program: prog });
 
         bar.style.left = left + 'px';
         bar.style.width = Math.max(2, width - 2) + 'px';
@@ -1183,8 +1191,8 @@ function escapeHtml(unsafe) {
         epgRow.appendChild(bar);
       });
 
-      // If no EPG data, show empty clickable row
-      if (programs.length === 0) {
+      // Programmes in the prefetch buffer can leave the displayed row empty.
+      if (bars.length === 0) {
         epgRow.style.cursor = 'pointer';
         makeAccessible(epgRow, (function(channel) {
           return function() {
@@ -1200,6 +1208,7 @@ function escapeHtml(unsafe) {
       fragRows.appendChild(epgRow);
     });
 
+    refreshTimelinePrograms(Math.floor(Date.now() / 1000));
     sidebarEl.appendChild(fragSidebar);
     epgRowsEl.appendChild(fragRows);
     appendCatalogContinuation(sidebarEl, renderLimit, currentChannels.length, 200);
@@ -1253,9 +1262,9 @@ function escapeHtml(unsafe) {
     return programs.find(function(program) { return program.start <= now && now < program.stop; });
   }
 
-  function updateNowPlayingInfo() {
+  function updateNowPlayingInfo(now) {
     if (!activeStream) return;
-    var currentProg = activeStream.archiveProgram || getCurrentProgram(activeStream.epg_id, Math.floor(Date.now() / 1000));
+    var currentProg = activeStream.archiveProgram || getCurrentProgram(activeStream.epg_id, now ?? Math.floor(Date.now() / 1000));
     if (currentProg) {
       var startDate = new Date(currentProg.start * 1000);
       var stopDate = new Date(currentProg.stop * 1000);

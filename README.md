@@ -5,58 +5,71 @@
 <div align="center">
   <img src="public/logo.png" alt="IPTV-Manager Logo" width="120" />
   <h1>IPTV-Manager</h1>
-  <p>A comprehensive IPTV management system with automatic provider synchronization, intelligent category mapping, and multi-user support.</p>
+  <p>Organize channels, movies and series into personal playlists and keep your TV guide in sync.</p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+    <a href="#using-docker-compose-or-portainer">Docker</a> ·
+    <a href="#automated-installation">Debian / Ubuntu</a> ·
+    <a href="#first-time-setup">First login</a> ·
+    <a href="docs/CONFIGURATION.md">Configuration</a> ·
+    <a href="docs/API_REFERENCE.md">API</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
   </p>
-  <p><strong>⚠️ DISCLAIMER: This project is for educational purposes only.<br>IPTV-Manager does not provide any IPTV content or subscriptions. Use your own legal IPTV service.</strong></p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT license"></a>
 </div>
 
-## 🚀 Features
+> [!NOTE]
+> IPTV-Manager is an educational project. It includes no channels or subscriptions.
+> Connect a service you have permission to use.
 
-### Core Functionality
-- **Multi-User Management**: Support for multiple users with individual channel configurations, secure login, and customizable concurrent stream limits (max connections).
-- **Per-User Provider Access**: Administrators can show or hide the upstream provider information and management box per user without removing provider selection or access to that user's channel, movie, series, or EPG mapping lists.
-- **Provider Management**: Connect to multiple IPTV providers via Xtream Codes API with automatic connection pooling.
-- **Category Organization**: Drag & drop sorting and visual channel assignment.
-- **EPG Integration**: Comprehensive Electronic Program Guide (EPG) support with automatic updates.
+## Getting started
 
-### Advanced Features
-- **Experimental AI Assistant (opt-in)**: Use an OpenAI-compatible API or your own private ChatGPT connection for list editing, name cleanup, duplicate review, EPG suggestions, sync reports, search, diagnostics and description translation/summaries/tags. Both connection options are experimental. List changes require a preview and confirmation, with conflict-aware undo. AI is disabled by default; see [AI setup and operation](docs/AI_INTEGRATION.md).
-- **Automatic Synchronization**: Configurable intervals (hourly, daily, weekly) with intelligent category mapping.
-- **Provider Connection Pooling**: Add the same provider multiple times to create a pool; streams automatically round-robin and fall back to available accounts when connection limits are reached.
-- **HDHomeRun Emulation**: Emulate HDHomeRun devices for seamless integration with Plex, Emby, and Jellyfin.
-- **Stalker/MAG (Experimental)**: MAC-authenticated live TV, movies, synchronized series, radio, EPG-backed catch-up, and tokenized playback links.
-- **Shared Links**: Create public share links with customizable slugs (short URLs) and expiration dates.
-- **Bulk Operations**: Optimized bulk category import and deletion for managing large playlists efficiently.
-- **VOD & Series Support**: Full proxy support for Movies and TV Series.
-- **Internationalization**: Localized UI (English, German, French, Greek).
-- **M3U Playlist Generation**: Generate custom M3U playlists for external players.
-- **Import/Export**: Secure, password-protected data migration.
-- **User Backups**: Automatically create and manage backups of assigned categories and channels per user.
+| Choose your setup | What you need |
+| --- | --- |
+| [Docker Compose or Portainer](#using-docker-compose-or-portainer) · recommended | Docker and persistent storage for `/data`. The standard stack includes the application and FFmpeg. |
+| [Debian or Ubuntu](#automated-installation) | A new installation with systemd. For an existing installation use [the updater](#automated-updates). |
+| [Development](#manual-installation-development) | Node.js 24 or later, npm 10 or later and FFmpeg. SQLite is included. |
+| [Proxmox LXC](#proxmox-lxc-installation) · experimental | An unprivileged container with nesting enabled. Verification on a real Proxmox host is pending. |
 
-### Security
-- **🛡️ SSRF Protection**: Robust validation of upstream URLs (preventing access to private IPs, localhost, cloud metadata).
-- **🔐 Rate Limiting**: Tunable protection for general API traffic, brute force (Login), and DoS attacks (Client Logs).
-- **🎫 Secure Authentication**: JWT-based auth with session management and Bcrypt password hashing.
-- **🚫 IP Blocking**: Configurable IP blocking and whitelisting.
-- **🔒 Security Headers**: Comprehensive Helmet.js security headers.
+### First Time Setup
 
-### Performance
-- **🔥 Multi-Core Optimization**: Node.js Clustering utilizes all CPU cores.
-- **⚡ Optional Redis**: Shared active-stream tracking across workers or instances.
-- **🧵 Worker Threads**: Offloads CPU-intensive tasks like EPG mapping.
-- **⚡ Optimized Channel Matching**: Fast channel matching algorithms using bitwise signatures.
-- **⚡ Optimized Database Schema**: Optimized indices for faster streaming performance and EPG updates.
-
-## 📋 Requirements
-- **Node.js**: 24.x+
-- **npm**: 10.x+
-- **SQLite**: 3.x (included)
-- **MaxMind GeoLite2 License Key**: While basic region locking functions work out of the box with the included database, updating the internal GeoIP database requires a free MaxMind License Key. You can get one at [maxmind.com](https://support.maxmind.com/hc/en-us/articles/4407111582235-Generate-a-License-Key) and enter it in the WebUI Security Settings. On startup, IPTV-Manager checks MaxMind checksums first and only downloads/rebuilds GeoIP data when an update is available.
+1. Open the Web UI at your server address and sign in as **`admin`**.
+   With Docker, use the password you supplied as `INITIAL_ADMIN_PASSWORD`.
+   If you left it unset, the server prints a generated password once at first
+   startup. Check `docker compose logs iptv-manager` privately or open the
+   container logs in Portainer. The Debian/Ubuntu installer prints the initial
+   password and stores it in `/opt/iptv-manager/.env`.
+2. **Change the initial password.** Create a separate user for playback.
+3. Add a provider, synchronize its catalog and assign channels to that user's
+   categories. Open the web player to check playback and programme listings.
 
 ### Production Deployment
-For production environments, it is strongly recommended to set `NODE_ENV=production` and run the application behind a reverse proxy (like Nginx or Traefik) that handles HTTPS. The application will enforce secure cookies when in production mode.
+
+Serve the Web UI over HTTPS. Set `NODE_ENV=production` and configure the
+[trusted proxy and player cookie](docs/CONFIGURATION.md#https-and-player-sessions).
+The player sets `Secure` when Express recognizes HTTPS. Production mode alone
+does not enable this attribute.
+
+| Network | Compose setup |
+| --- | --- |
+| Trusted LAN | The default publishes port 3000 on all IPv4 interfaces. Restrict access to trusted clients. |
+| Reverse proxy on the same host | Set `IPTV_BIND_ADDRESS=127.0.0.1` in the Compose project’s `.env` before starting. Configure the actual proxy address in the service’s `TRUST_PROXY` setting. |
+| Reverse proxy in Docker | Use a shared private network, remove the host port mapping and trust only the proxy peer. |
+
+## Features
+
+| Area | What you can do |
+| --- | --- |
+| Catalogs | Import M3U and Xtream sources, map categories and schedule hourly, daily or weekly updates. Pool accounts to distribute streams and switch when capacity runs out. |
+| Users | Set connection limits, restrict provider details separately from list editing, drag channels into categories and manage backups or password-protected exports. |
+| TV guide | Refresh EPG sources, match channel names and see the current programme in both the timeline and the player. |
+| Playback | Watch live TV, catch-up, movies and series. Export M3U playlists, create expiring share links or use [HDHomeRun](#hdhomerun-emulation) and [experimental Stalker/MAG](#stalkermag-experimental). |
+| Access controls | Configure IP rules, rate limits and regional restrictions. The server validates upstream addresses and uses JWT sessions and Helmet security headers. |
+| Operations | Use multiple workers, run EPG mapping in worker threads and optionally track active streams across instances with Redis. |
+| [Experimental AI](docs/AI_INTEGRATION.md) | Review duplicates, organize lists and match guide data through an API or a personal ChatGPT connection. AI is off by default. Preview and confirm edits before applying them. |
+
+The interface supports English, German, French and Greek. Basic region locking
+uses the bundled database. To refresh it, add a [MaxMind license key](https://support.maxmind.com/hc/en-us/articles/4407111582235-Generate-a-License-Key)
+in **Security**. Manager checks for changed data at startup.
 
 ## 🐳 Docker Installation (Recommended)
 
@@ -73,7 +86,8 @@ docker compose up -d
 
 In Portainer (Docker Standalone), paste `docker-compose.yml` into the stack's
 **Web editor**. Keep your existing port, environment and `/data` volume mapping
-when updating an existing stack. Access `http://localhost:3000`.
+when updating an existing stack. On the host, open [localhost:3000](http://localhost:3000)
+and follow [First Time Setup](#first-time-setup).
 
 **Repair a stack reporting `opening seccomp profile ... no such file or directory`:**
 remove the complete `security_opt` block from that stack's editor, set
@@ -129,7 +143,7 @@ when updating. See [configuration](docs/CONFIGURATION.md#ai-installation-verific
 
 ## 🔧 Bare Metal / Manual Installation (Debian/Ubuntu)
 
-We provide automated scripts for easy local deployment on Debian and Ubuntu systems. This is ideal for users who do not want to use Docker.
+The installer sets up a dedicated service account and runs IPTV-Manager under systemd.
 
 ### Automated Installation
 To install IPTV-Manager as a background systemd service, run the following command as `root`:
@@ -200,26 +214,27 @@ DAZN from that user's available catalog. Review the proposal, use **Select all
 actions** or choose individual actions, then confirm. **Clear selection** clears
 the checkboxes without applying changes.
 
-### Development
-- **Linting**: `npm run lint`
-- **Testing**: `npm test`
-- **Build check**: `npm run build`
-- **Browser smoke test**: `npm run test:playwright:smoke`
-- **Developer notes**: `docs/DEVELOPMENT.md`
-- **Configuration reference**: `docs/CONFIGURATION.md`
-- **API reference**: `docs/API_REFERENCE.md`
+## Development
 
-### First Time Setup
-- **Default Username**: `admin`
-- **Default Password**: Set by `scripts/install.sh` and printed at the end of the install (also saved as `INITIAL_ADMIN_PASSWORD` in `/opt/iptv-manager/.env`).
-- **Important**: Change password immediately after login.
+| Check | Command |
+| --- | --- |
+| Lint application and test sources | `npm run lint` |
+| Run the test suite | `npm test` |
+| Run the build check | `npm run build` |
+| Exercise the Web UI and player | `npm run test:playwright:smoke` |
+| Exercise the AI interface with a simulated API | `npm run test:playwright:ai` |
+
+See the [development guide](docs/DEVELOPMENT.md) for isolated test data,
+Redis integration tests and browser prerequisites.
+
+## Operations
 
 ### CORS Configuration
-The application blocks Cross-Origin Resource Sharing (CORS) by default for security. If you need to access the API or streams from another domain (e.g., an external web player), you must configure the `ALLOWED_ORIGINS` environment variable.
 
-- **Default**: Cross-origin requests are blocked (`false`).
-- **Setup**: Add `ALLOWED_ORIGINS=https://your-web-player.com,https://another-site.com` to your `.env` file.
-- **Allow All**: Set `ALLOWED_ORIGINS=*` to allow all domains (⚠️ Not recommended for production).
+The server omits cross-origin permission headers by default. If a browser
+player runs on another origin, list the exact allowed origins in
+`ALLOWED_ORIGINS`, for example `https://player.example.com,https://guide.example.com`.
+Avoid `*` in production. See [browser origins and request limits](docs/CONFIGURATION.md#browser-origins-and-request-limits).
 
 ### Rate Limit Tuning
 Defaults are intentionally high enough for IPTV clients that make bursty
@@ -260,6 +275,9 @@ For most deployments, keep the defaults unless you have a specific operational n
 |:---:|:---:|
 | ![Login Page](docs/images/login.png) | ![Dashboard](docs/images/dashboard.png) |
 
+<details>
+<summary>View library management, backups, guide, security and player screenshots</summary>
+
 | User Backups | Import/Export |
 |:---:|:---:|
 | ![User Backups](docs/images/backups.png) | ![Import/Export](docs/images/import_export.png) |
@@ -288,9 +306,11 @@ For most deployments, keep the defaults unless you have a specific operational n
 |:---:|
 | ![Web Player](docs/images/web_player.png) |
 
+</details>
+
 ## 📚 API Overview
 
-The full route inventory is maintained in `docs/API_REFERENCE.md`.
+See the [API reference](docs/API_REFERENCE.md) for the full route inventory.
 
 ### Main Endpoint Groups
 - **Auth**: login, token verification, OTP, password changes, player tokens
@@ -323,7 +343,7 @@ The full route inventory is maintained in `docs/API_REFERENCE.md`.
   [XMLTV response headers](docs/API_REFERENCE.md#xtream-and-player-compatibility).
 
 ### Share + Companion App Integration
-- Share companion integration guide (Xtream/M3U/EPG): `docs/SHARE_COMPANION_INTEGRATION.md`
+[Integrate shared playlists and guide data](docs/SHARE_COMPANION_INTEGRATION.md) with an Xtream or M3U client.
 
 ### Stalker/MAG (Experimental)
 - This is a full experimental software-client portal covering live TV, movies,
@@ -361,4 +381,5 @@ The full route inventory is maintained in `docs/API_REFERENCE.md`.
 - `GET /hdhr/:token/auto/v:channelId`
 
 ## 📄 License
-MIT License
+
+[MIT License](LICENSE)

@@ -13,6 +13,31 @@ const assignmentFields=['sort_order','is_hidden','assignment_origin','mapping_id
 const pick=(row,fields)=>Object.fromEntries(fields.map(key=>[key,row[key]]));
 const equal=(a,b)=>hash(a)===hash(b);
 const normalName=name=>String(name).toLowerCase().replace(/\b(?:uhd|fhd|hd|sd|4k|8k|hevc|h264|h265)\b/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const duplicateKey=row=>JSON.stringify([row.stream_type,normalName(row.name),row.epg_channel_id]);
+function attachSurvivors(actor,userId,groups,actions) {
+  if(!groups.size) return;
+  const hiding=new Set(actions.filter(action=>action.type==='hide_channel').map(action=>action.user_channel_id));
+  const types=[...new Set(Array.from(groups.values(),group=>group.type))];
+  // Only keep candidates for proposed hides. A selected hide also removes a possible survivor.
+  const peers=db.prepare(`SELECT uc.id,pc.id AS provider_channel_id,pc.name,pc.stream_type,pc.epg_channel_id
+    FROM authorized_user_channels uc JOIN user_categories cat ON cat.id=uc.user_category_id
+    JOIN provider_channels pc ON pc.id=uc.provider_channel_id
+    WHERE cat.user_id=? AND pc.stream_type IN (SELECT value FROM json_each(?)) ORDER BY uc.id`);
+  for(const peer of peers.iterate(userId,JSON.stringify(types))) {
+    const group=groups.get(duplicateKey(peer));
+    if(!group) continue;
+    group.count++;
+    if(!hiding.has(peer.id)) group.survivor??=peer;
+  }
+  for(const [key,{count,survivor,targets}] of groups) {
+    if(count<2) fail('AI_REGIONAL_VARIANT_PROTECTED',409);
+    if(!survivor) fail('AI_DUPLICATE_SURVIVOR_REQUIRED',409);
+    const row=channelRecord(actor,userId,survivor.provider_channel_id,{assignmentId:survivor.id});
+    if(duplicateKey(row)!==key) fail('AI_STALE_SOURCE',409);
+    const ref=reference(row);
+    for(const action of targets) action.refs.push(ref);
+  }
+}
 function category(userId,id) {
   const row=db.prepare('SELECT * FROM user_categories WHERE id=? AND user_id=?').get(positiveId(id),userId);
   if(!row) fail('AI_FORBIDDEN',403);
@@ -48,7 +73,7 @@ export function createProposal(actor,payload,input,summary='',evidence=[],source
   const pinned=new Set(ids(payload.pinned_ids));
   const keepFirst=Number(payload.keep_first||0);
   if(!Number.isSafeInteger(keepFirst)||keepFirst<0||keepFirst>100000) fail('AI_INVALID_PROTECTION');
-  const created=new Map(), seen=new Set(), sortCounts=new Map();
+  const created=new Map(), seen=new Set(), sortCounts=new Map(), duplicateGroups=new Map();
   const actions=[];
   // Resolve declared categories first; preserve the order of all other edits.
   for(const raw of [...input.filter(action=>action.type==='create_category'),...input.filter(action=>action.type!=='create_category')]) {
@@ -104,10 +129,9 @@ export function createProposal(actor,payload,input,summary='',evidence=[],source
       const field=FIELDS[raw.type];
       if(field==='custom_name' && channel.custom_name && !explicit) fail('AI_PROTECTED_VALUE',409);
       if(field==='is_hidden' && !explicit) {
-        const peers=db.prepare(`SELECT pc.name,pc.epg_channel_id FROM authorized_user_channels uc
-          JOIN user_categories cat ON cat.id=uc.user_category_id JOIN provider_channels pc ON pc.id=uc.provider_channel_id
-          WHERE cat.user_id=? AND uc.id<>? AND pc.stream_type=?`).all(userId,id,channel.stream_type);
-        if(!peers.some(peer=>normalName(peer.name)===normalName(channel.name) && peer.epg_channel_id===channel.epg_channel_id)) fail('AI_REGIONAL_VARIANT_PROTECTED',409);
+        const key=duplicateKey(channel);
+        if(!duplicateGroups.has(key)) duplicateGroups.set(key,{type:channel.stream_type,count:0,targets:[]});
+        duplicateGroups.get(key).targets.push(action);
       }
       let value=raw.value;
       if(field==='custom_name') {value=safeText(value,200).trim();if(!value) fail('AI_INVALID_ACTION');}
@@ -127,16 +151,7 @@ export function createProposal(actor,payload,input,summary='',evidence=[],source
     if(!equal(action.before,action.after)) actions.push(action);
   }
   const id=randomUUID(),now=Date.now();
-  const hiding=new Set(actions.filter(action=>action.type==='hide_channel').map(action=>action.user_channel_id));
-  for(const action of actions.filter(action=>action.type==='hide_channel'&&!selected.has(action.user_channel_id))) {
-    const original=assignment(actor,userId,action.user_channel_id);
-    const peers=db.prepare(`SELECT uc.id,pc.id AS provider_channel_id,pc.name,pc.epg_channel_id FROM authorized_user_channels uc
-      JOIN user_categories cat ON cat.id=uc.user_category_id JOIN provider_channels pc ON pc.id=uc.provider_channel_id
-      WHERE cat.user_id=? AND pc.stream_type=? ORDER BY uc.id`).all(userId,original.stream_type);
-    const survivor=peers.find(peer=>!hiding.has(peer.id)&&normalName(peer.name)===normalName(original.name)&&peer.epg_channel_id===original.epg_channel_id);
-    if(!survivor) fail('AI_DUPLICATE_SURVIVOR_REQUIRED',409);
-    action.refs.push(reference(channelRecord(actor,userId,survivor.provider_channel_id,{assignmentId:survivor.id})));
-  }
+  attachSurvivors(actor,userId,duplicateGroups,actions);
   const data={feature:payload.feature,summary:safeText(summary,2000),actions,evidence,source_evidence:sourceEvidence};
   verifySourceEvidence(actor,userId,data);
   db.prepare('INSERT INTO ai_proposals(id,owner_key,user_id,data_json,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,ownerKey(actor),userId,JSON.stringify(data),'pending',now,now);

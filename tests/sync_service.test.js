@@ -11,8 +11,6 @@ vi.mock('../src/database/db.js', () => ({
 import { calculateNextSync } from '../src/services/syncService.js';
 
 describe('calculateNextSync', () => {
-  const originalDateNow = Date.now;
-
   beforeEach(() => {
     // Mock time to a fixed timestamp (e.g., 1000000000 * 1000 ms)
     vi.useFakeTimers();
