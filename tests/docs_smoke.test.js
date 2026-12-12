@@ -48,6 +48,7 @@ describe('documentation smoke checks', () => {
       'ENCRYPTION_KEY',
       'INITIAL_ADMIN_PASSWORD',
       'TRUST_PROXY',
+      'IPTV_BIND_ADDRESS',
       'ALLOWED_ORIGINS',
       'API_RATE_LIMIT_MAX',
       'API_RATE_LIMIT_WINDOW_MS',

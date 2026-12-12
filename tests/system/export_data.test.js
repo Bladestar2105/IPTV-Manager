@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as systemController from '../../src/controllers/systemController.js';
 import db from '../../src/database/db.js';
 import zlib from 'zlib';
@@ -50,7 +50,7 @@ describe('systemController.exportData', () => {
     };
 
     // Default DB mock behavior: return empty results
-    db.prepare.mockImplementation((query) => {
+    db.prepare.mockImplementation(() => {
       return {
         all: vi.fn().mockReturnValue([]),
         get: vi.fn().mockReturnValue(null),
@@ -106,13 +106,8 @@ describe('systemController.exportData', () => {
     expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/octet-stream');
     expect(res.send).toHaveBeenCalled();
 
-    // Verify what was encrypted
-    const encryptCall = cryptoUtils.encryptWithPassword.mock.calls[0];
-    const dataToEncrypt = encryptCall[0]; // This is the gzipped buffer mock
-    // In our mock, gzipSync returns `gzipped-${jsonStr}`
-    // We can't easily parse it back because of the mock string, but we can verify calls.
-
-    expect(zlib.gzipSync).toHaveBeenCalled();
+    expect(zlib.gzipSync).toHaveBeenCalledOnce();
+    expect(cryptoUtils.encryptWithPassword).toHaveBeenCalledWith(zlib.gzipSync.mock.results[0].value, req.body.password);
     const jsonStr = zlib.gzipSync.mock.calls[0][0];
     const exportData = JSON.parse(jsonStr);
 

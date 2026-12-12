@@ -83,6 +83,13 @@ describe('application wiring smoke checks', () => {
     expect(readRepoFile('Dockerfile')).toContain('COPY public ./public');
   });
 
+  it.each(['package.yml', 'container-retention.yml'])('pins every action in %s to a full commit', file => {
+    const actions = readRepoFile(`.github/workflows/${file}`).matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm);
+    const refs = Array.from(actions, match => match[1]);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) expect(ref).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+  });
+
   it('blocks Docker and release jobs until validation succeeds', () => {
     const workflow = readRepoFile('.github/workflows/package.yml');
 

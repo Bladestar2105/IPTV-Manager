@@ -3,10 +3,11 @@
 ## Local Setup
 
 - Primary package manager: `npm`.
-- Install dependencies: `npm install`.
+- Install locked dependencies with `npm ci`. Install Chromium for browser
+  checks with `npx playwright install chromium`.
 - Run app: `npm start`.
 - Run checks:
-  - `npm run lint`
+  - `npm run lint` checks `src/` and `tests/` and requires zero warnings.
   - `npm test`
   - `npm run build`
   - `npm run test:playwright:smoke` (starts an ephemeral app server and requires
@@ -17,6 +18,9 @@ The Docker image, production installers/updater and release workflow use
 Node 24 patch release (`check-latest`), refresh the Docker base image (`pull`)
 and verify file-backed SQLite temporary tables as the container runtime user
 before publication. The release archive excludes `sqlite-tmp/`.
+Pin every external action to a full commit SHA. When updating an action,
+verify the release tag in its upstream repository, review the changes and
+update the SHA and version comment together in both workflows where used.
 If dependencies change, keep `package.json` and `package-lock.json` in sync.
 Do not commit a separate `pnpm-lock.yaml`: npm is the supported package manager,
 and a second lockfile can retain vulnerable versions that deployments do not use.
@@ -52,8 +56,10 @@ npm test -- tests/provider_lock_latency.test.js tests/provider_lock.test.js test
 user/guest channel invalidation and completed-import logo invalidation through
 the primary process. The lock tests hold a real SQLite writer and race four worker threads to verify
 short bookkeeping waits and the cluster-wide sync cap. Queue tests use independent
-SQLite connections for claims and verify FIFO, deduplication, revocation, restart
-recovery, bounded history and truthful acceptance. UI tests distinguish acceptance
+SQLite connections for claims. Jobs run in order of readiness, then insertion.
+When a source is locked, its retry moves behind work already waiting.
+Tests also cover deduplication, revocation, restart recovery, bounded history
+and combined catalog and EPG warnings. UI tests distinguish acceptance
 from completion and clear polling on logout. Production-load latency still needs
 verification with the deployment's real catalogs after updating the image.
 
@@ -558,12 +564,13 @@ imported rows are not moved or deleted. Backup and system-import assignments are
 grouped before writes, preserving hidden state, aliases, merged fields, and the
 lowest available source ID independently of payload order.
 
-Provider sync state is persisted per provider and stream type in
-`provider_sync_state`. A first complete empty snapshot with local rows is
-recorded but is not destructive; cleanup requires a second consecutive empty
-snapshot. Non-empty snapshots reset the counter, and failed or invalid fetches
-leave it unchanged. Provider deletion removes the state through its foreign-key
-cascade.
+Provider sync state in `provider_sync_state` uses the stream type for Xtream
+and `m3u:<type>` for playlist imports. Existing M3U rows have a stored
+`metadata.original_url` whose hash matches the remote ID. Only the matching
+source can update or remove a row. Cleanup of a whole type requires two
+consecutive complete empty snapshots from that source. Non-empty snapshots
+reset its counter. Failed or invalid fetches leave it unchanged. Provider
+deletion removes the state through its foreign-key cascade.
 
 ## Guide identity and archive upgrades
 

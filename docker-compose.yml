@@ -8,7 +8,8 @@ services:
     # Self-contained for Portainer Web Editor; Docker's default security applies.
     # Personal ChatGPT accounts: add docker-compose.chatgpt.yml after host setup.
     ports:
-      - "0.0.0.0:3000:3000"
+      # For a reverse proxy on the host set IPTV_BIND_ADDRESS=127.0.0.1 in Compose.
+      - "${IPTV_BIND_ADDRESS:-0.0.0.0}:3000:3000"
     volumes:
       - ./data:/data
     # Bound container log disk usage while keeping recent rotated output.
@@ -21,7 +22,8 @@ services:
       - DATA_DIR=/data
       - NODE_ENV=production
       - AI_CODEX_ENABLED=false
-      # - TRUST_PROXY=true # Set to true if running behind a reverse proxy (e.g. Traefik, Nginx)
+      # Replace this example with the proxy peer address seen by the container.
+      # - TRUST_PROXY=172.20.0.2
       # - INITIAL_ADMIN_PASSWORD=change_me_on_first_login
 
       # Security thresholds and durations are configurable via the Web UI (Security Tab).

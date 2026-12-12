@@ -14,8 +14,8 @@ never have to infer a typo from the symptom.
 ## Core Runtime
 
 - `PORT`: HTTP port. Defaults to `3000`.
-- `NODE_ENV`: Enables production behavior such as secure cookies when set to
-  `production`.
+- `NODE_ENV`: Use `production` for deployment. The web player's cookie follows
+  the request protocol. See [HTTPS and player sessions](#https-and-player-sessions).
 - `DATA_DIR`: Directory for runtime databases, secrets, uploads, and cache.
   Defaults to the repository root in local runs. Docker sets `DATA_DIR=/data`.
 - `FFMPEG_BIN`: Path to the FFmpeg executable. Docker uses `/usr/bin/ffmpeg`
@@ -229,6 +229,35 @@ until this is exercised on a real Proxmox host.
 
 ## Network and Proxy
 
+### HTTPS and player sessions
+
+The web player pairs a temporary token with a six-hour `player_session` cookie.
+It always sets `HttpOnly` and `SameSite=Strict`. Express sets `req.secure` for
+direct TLS or HTTPS reported by a trusted proxy. Only those requests receive
+the `Secure` cookie attribute. Setting `NODE_ENV=production` alone does not
+change the protocol.
+
+| Deployment | Backend access | Proxy trust |
+| --- | --- | --- |
+| Direct LAN | Bind to the intended LAN interface and restrict port 3000 to trusted clients. Plain HTTP leaves traffic unencrypted. | Leave `TRUST_PROXY` unset. |
+| Proxy on the Docker host | Set `IPTV_BIND_ADDRESS=127.0.0.1` in the Compose project’s `.env` or stack variables. Point the proxy at `http://127.0.0.1:3000`. | Set `TRUST_PROXY` to the peer address seen **inside** the container. Docker may present its bridge gateway. |
+| Proxy in another container | Put both services on a dedicated network, remove the Manager’s host `ports` mapping and proxy to `http://iptv-manager:3000`. | Trust the proxy container’s stable address or a tightly controlled proxy subnet. |
+
+`IPTV_BIND_ADDRESS` is a Compose variable. It defaults to `0.0.0.0` for
+existing LAN installations, publishing port 3000 on every host IPv4 interface.
+In Compose, set `TRUST_PROXY` in the service's `environment` list. On bare
+metal, set it in the server's `.env`. Use specific IP addresses or CIDR ranges
+instead of trusting every peer. Restrict direct access to the backend and
+configure the last trusted proxy to overwrite `X-Forwarded-For`,
+`X-Forwarded-Host` and `X-Forwarded-Proto`. Redirect public HTTP to HTTPS.
+
+After redeploying, open the player through its HTTPS address. In the browser's
+network panel, confirm that the response to `POST /api/player/token` sets
+`Secure` on `player_session`. If it is missing, verify the peer address and
+forwarded protocol. Keep the token and cookie values private.
+
+### Provider resources
+
 IPTV clients receive Manager URLs for provider artwork and dependent playback resources.
 No client-specific proxy setting is required. Configure the public Manager host
 and `TRUST_PROXY` correctly so generated absolute URLs are reachable by clients.
@@ -263,8 +292,8 @@ self-contained static drawing elements; active SVG/external references and
 HTML responses are rejected. A client's independent image cache may still
 require a list refresh if it ignores HTTP cache directives.
 
-- `TRUST_PROXY`: Express trust proxy setting. Use this behind a reverse proxy
-  that terminates HTTPS or forwards client IPs.
+### Browser origins and request limits
+
 - `ALLOWED_ORIGINS`: Comma-separated CORS allowlist. By default cross-origin
   browser requests are blocked. `*` allows all origins and is not recommended
   for production.

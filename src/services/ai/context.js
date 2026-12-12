@@ -87,9 +87,10 @@ const channelSelect = `SELECT pc.id AS provider_channel_id, pc.provider_id, pc.n
   ${channelFrom}`;
 
 function prepareChannelLookup(editing) {
+  // Correlate by assignment ID so each read checks one grant instead of scanning the entire view.
   const condition = editing
     ? '(p.user_id=@userId OR uc.granted_by_admin=1)'
-    : 'uc.id IN (SELECT id FROM authorized_user_channels) AND uc.is_hidden=0';
+    : 'EXISTS (SELECT 1 FROM authorized_user_channels allowed WHERE allowed.id=uc.id) AND uc.is_hidden=0';
   return db.prepare(`${channelSelect} WHERE pc.id=@channelId AND ${condition}
     AND (@assignmentId IS NULL OR uc.id=@assignmentId)
     ORDER BY uc.id`);
@@ -125,23 +126,28 @@ export function publicChannel(row) {
 export function reference(row, editing = false, allowHidden = false) {
   return { channel_id: row.provider_channel_id, assignment_id: row.user_channel_id, editing, allow_hidden: allowHidden, hash: hash(row) };
 }
-export function checkReferences(actor, userId, refs, { version = true } = {}) {
+export function checkReferences(actor, userId, refs, { version = true, refsHash } = {}) {
   targetUser(actor, userId);
   if (!Array.isArray(refs) || refs.length > MAX_CANDIDATES * 3) fail('AI_INVALID_RESULT');
+  // Compact results store one hash of the ordered row hashes. Full references store each hash.
+  const hashes = refsHash ? [] : null;
   // Reuse statements within this synchronous check. Every lookup still reads current grants.
   let read, edit;
   for (const ref of refs) {
     const statement = ref.editing ? (edit ??= prepareChannelLookup(true)) : (read ??= prepareChannelLookup(false));
     const row = lookupChannel(statement, userId, ref.channel_id, ref.assignment_id, ref.allow_hidden);
-    if (version && ref.hash !== hash(row)) fail('AI_STALE_SOURCE', 409);
+    if (hashes) hashes.push(hash(row));
+    else if (version && ref.hash !== hash(row)) fail('AI_STALE_SOURCE', 409);
   }
+  if (hashes && hash(hashes) !== refsHash) fail('AI_STALE_SOURCE', 409);
   if(version) checkMetadataReferences(refs);
 }
 // Call only after authenticating the source IDs, including compact result references.
 export function checkMetadataReferences(refs) {
   if(!Array.isArray(refs) || refs.length>MAX_CANDIDATES*3) fail('AI_INVALID_RESULT');
-  const lookup=db.prepare('SELECT rating,releaseDate FROM provider_channels WHERE id=?');
+  let lookup;
   for(const ref of refs) if(ref.metadata_hash!==undefined) {
+    lookup??=db.prepare('SELECT rating,releaseDate FROM provider_channels WHERE id=?');
     const metadata=lookup.get(positiveId(ref.channel_id));
     if(!metadata) fail('AI_SOURCE_UNAVAILABLE',409);
     if(ref.metadata_hash!==hash(metadata)) fail('AI_STALE_SOURCE',409);

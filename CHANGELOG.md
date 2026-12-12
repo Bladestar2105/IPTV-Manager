@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Protected manual channel assignments when one media type disappears from a
+  mixed M3U playlist. Cleanup now tracks empty snapshots by source and type.
+- Let ready maintenance jobs proceed while another source is locked. A failed
+  guide update now preserves any earlier catalog warning.
+- Reduced repeated database work during AI duplicate review and validation of
+  large results. Updated the live guide at programme boundaries and restored
+  selection of rows with no visible programmes.
+- Added a Compose bind address for host proxies, documented player cookies
+  over HTTPS and pinned workflow actions to full commit IDs.
 - Restored self-contained Docker/Portainer deployment without external sandbox
   files. Personal ChatGPT host setup now uses an explicit Compose overlay;
   standard stacks retain Docker security defaults and AI API connections.

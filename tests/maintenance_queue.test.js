@@ -49,6 +49,41 @@ describe('durable serial maintenance queue', () => {
     expect(runners.performSync.mock.calls.map(call=>call[0])).toEqual([1,2]);
     expect((await queue.list(actor)).every(job=>job.status==='success')).toBe(true);
   });
+  it('orders a deferred source behind already waiting work and ahead of later arrivals', async () => {
+    let time = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => time);
+    try {
+      db.exec('INSERT INTO epg_sources VALUES(2),(3)');
+      const source = target_id => ({type:'epg_source',target_id});
+      await queue.enqueue(actor, [source(1),source(2)]);
+      runners.updateEpgSource.mockRejectedValueOnce(Object.assign(new Error('held'), {code:'EPG_UPDATE_LOCKED'}));
+      await queue.drain();
+      time += 5000;
+      await queue.drain();
+      time += 1000;
+      await queue.enqueue(actor, [source(3)]);
+      time += 4000;
+      await queue.drain();
+      time += 5000;
+      await queue.drain();
+      expect(runners.updateEpgSource.mock.calls.map(([id]) => id)).toEqual([1,2,1,3]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it.each([
+    ['unavailable', 'EPG update failed'],
+    ['EPG_UPDATE_LOCKED', 'EPG update queued'],
+  ])('keeps a partial catalog warning when the EPG is %s', async (code, warning) => {
+    await queue.enqueue(actor, [spec]);
+    runners.performSync.mockResolvedValueOnce({status:'partial', channelsUpdated:2});
+    runners.updateProviderEpg.mockRejectedValueOnce(Object.assign(new Error('private upstream details'), {code}));
+    await queue.drain();
+    const job = (await queue.list(actor)).find(item => item.type === 'provider_sync');
+    expect(job.status).toBe('partial');
+    expect(job.result.channels_updated).toBe(2);
+    expect(job.result.warning).toBe(`Some provider catalog data could not be updated; ${warning}`);
+  });
   it('yields while SQLite is busy and accepts only after durable commit', async () => {
     second.exec('BEGIN IMMEDIATE'); let accepted=false;
     const pending=queue.enqueue(actor,[spec]).then(value=>{accepted=true;return value;});

@@ -11,14 +11,16 @@ describe('AI container security profiles', () => {
         try {
             const base = path.join(directory, 'compose.yml');
             fs.copyFileSync(new URL('../docker-compose.yml', import.meta.url), base);
-            const config = files => {
+            const config = (files, bindAddress = '') => {
                 const result = spawnSync('docker', ['compose', ...files.flatMap(file => ['-f', file]), 'config', '--format', 'json'], {
-                    encoding: 'utf8', env: { ...process.env, COMPOSE_PROJECT_NAME: 'iptv-profile-test', COMPOSE_ENV_FILES: '' }
+                    encoding: 'utf8', env: { ...process.env, COMPOSE_PROJECT_NAME: 'iptv-profile-test', COMPOSE_ENV_FILES: '', IPTV_BIND_ADDRESS: bindAddress }
                 });
                 expect(result.status, result.stderr).toBe(0);
                 return JSON.parse(result.stdout).services['iptv-manager'];
             };
             const standard = config([base]);
+            expect(standard.ports[0].host_ip).toBe('0.0.0.0');
+            expect(config([base], '127.0.0.1').ports[0].host_ip).toBe('127.0.0.1');
             expect(standard.security_opt).toBeUndefined();
             expect(standard.privileged).not.toBe(true);
             expect(standard.cap_add).toBeUndefined();

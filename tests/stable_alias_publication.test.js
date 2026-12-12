@@ -110,7 +110,7 @@ describe('manual alias recovery workflow', () => {
             .toContain("if: github.event_name != 'workflow_dispatch' && (");
         const repair = workflow.split('  repair-stable-alias:')[1];
         expect(repair).toContain("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
-        expect(repair).toMatch(/uses: actions\/checkout@v7\s+with:\s+ref: main/);
+        expect(repair).toMatch(/uses: actions\/checkout@[0-9a-f]{40}(?: +#[^\n]*)?\s+with:\s+ref: main/);
         expect(repair).toMatch(/contents: read\s+packages: write/);
         expect(repair).toContain('REQUIRED_STABLE_TAG: ${{ inputs.stable_tag }}');
         expect(repair).toContain('run: node scripts/publish-stable-alias.mjs');

@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "build": "node -e \"console.log('No build step required for IPTV-Manager')\"",
-    "lint": "eslint src/",
+    "lint": "eslint src/ tests/ --max-warnings=0",
     "test": "vitest run --no-file-parallelism",
     "test:watch": "vitest --no-file-parallelism",
     "test:playwright:smoke": "node scripts/playwright_smoke.mjs",

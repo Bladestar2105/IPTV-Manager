@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import express from 'express';
 import db, { initDb } from '../../src/database/db.js';
@@ -19,8 +19,8 @@ describe('Channel Functional Tests', () => {
     beforeAll(() => {
         initDb(true);
         db.prepare('PRAGMA foreign_keys = OFF').run();
-        try { db.prepare('DELETE FROM user_channels').run(); } catch(e) {}
-        try { db.prepare('DELETE FROM user_categories').run(); } catch(e) {}
+        try { db.prepare('DELETE FROM user_channels').run(); } catch {}
+        try { db.prepare('DELETE FROM user_categories').run(); } catch {}
         db.prepare('PRAGMA foreign_keys = ON').run();
     });
 

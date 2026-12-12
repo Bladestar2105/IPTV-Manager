@@ -37,6 +37,8 @@ describe('repository smoke checks', () => {
     expect(patterns).toEqual(expect.arrayContaining([
       'node_modules',
       '.git',
+      '.kimetsu/',
+      '.fastembed_cache/',
       '.env',
       'data',
       'cache',
@@ -58,6 +60,8 @@ describe('repository smoke checks', () => {
 
     expect(patterns).toEqual(expect.arrayContaining([
       'node_modules/',
+      '.kimetsu/',
+      '.fastembed_cache/',
       '.env',
       'db.sqlite',
       'epg.db*',

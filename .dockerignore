@@ -2,6 +2,8 @@ node_modules
 .git
 .github
 .superpowers
+.kimetsu/
+.fastembed_cache/
 .env
 data
 cache

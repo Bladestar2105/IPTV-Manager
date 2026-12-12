@@ -14,13 +14,13 @@ function player(type, count) {
   const context = vm.createContext({
     currentType: type, allChannels: Array.from({ length: count }, (_, i) => ({ name: `Channel ${i}`, group: i % 2 ? 'odd' : 'even', type, epg_id: `id-${i}` })),
     catSelect: { value: '' }, searchInput: { value: '' }, listView, sidebarEl,
-    timelineView: element(), epgRowsEl: element(), timeHeaderEl: element(), epgGridEl: element(),
+    timelineRows: [], timelineView: element(), epgRowsEl: element(), timeHeaderEl: element(), epgGridEl: element(),
     document: { createElement: element, createDocumentFragment: () => element('fragment') },
     t: key => key, getProxiedUrl: url => url, activeStream: null, currentChannels: [], epgSchedule: null, liveSchedule: null,
     TIMELINE_HOURS: 1, PIXELS_PER_MINUTE: 4, ROW_HEIGHT: 48, timelineStart: 0,
     catalogLimit: 0, catalogFilter: '', seriesDetailGeneration: 0, programTimeFormatter: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }), positionTooltip() {}, updateCurrentTimeLine() {}
   });
-  const methods = ['makeAccessible', 'getCatalogRenderLimit', 'appendCatalogContinuation', 'renderView', 'renderList', 'renderTimeline',
+  const methods = ['makeAccessible', 'getCatalogRenderLimit', 'appendCatalogContinuation', 'renderView', 'renderList', 'renderTimeline', 'refreshTimelinePrograms',
     'canReplay', 'getReplayStream', 'getCurrentProgram', 'getNowTimelineStart', 'fetchEpgWindow', 'loadEpgSchedule', 'navigateEpg', 'updateNowPlayingInfo'];
   vm.runInContext(methods.map(name => source.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))[0]).join('\n'), context);
   return { context, container: type === 'live' ? sidebarEl : listView };
@@ -44,6 +44,73 @@ function guide() {
   });
   return { context, requests, notices };
 }
+
+test('clock ticks update live titles and replay status in place, including gaps and expired archives', () => {
+  const { context } = guide();
+  let now = 13 * 3600 - 10;
+  context.Date = class extends Date { static now() { return now * 1000; } };
+  let tick;
+  context.setInterval = callback => { tick = callback; };
+  context.updateClock = () => {};
+  vm.runInContext(source.match(/setInterval\(function\(\) \{[\s\S]*?\n  \}, 30000\);/)[0], context);
+  Object.assign(context.allChannels[0], { tv_archive: 1, tv_archive_duration: 1 });
+  context.liveSchedule = context.epgSchedule = { 'id-0': [
+    { title: 'First', start: 12 * 3600, stop: 13 * 3600 },
+    { title: 'Second', start: 13 * 3600, stop: 14 * 3600 },
+    { title: 'Third', start: 15 * 3600, stop: 16 * 3600 }
+  ] };
+  context.renderTimeline();
+  const label = context.sidebarEl.children[0].children[0].children[1];
+  const [first, second, third] = context.epgRowsEl.children[0].children;
+  expect(label.textContent).toBe('First');
+  second.focus();
+  context.epgGridEl.scrollLeft = 1200;
+
+  now += 30;
+  tick();
+  expect(label.textContent).toBe('Second');
+  expect(context.nowPlayingProgram.textContent).toContain('Second');
+  expect(first.className).toBe('program-bar catchup');
+  expect(second.className).toBe('program-bar current');
+  expect(context.epgRowsEl.children[0].children[1]).toBe(second);
+  expect(second.focused).toBe(true);
+  expect(context.epgGridEl.scrollLeft).toBe(1200);
+
+  context.activeStream = { archiveProgram: context.epgSchedule['id-0'][0] };
+  now = 14 * 3600;
+  tick();
+  expect(label.textContent).toBe('');
+  expect(context.nowPlayingProgram.textContent).toContain('First');
+  now = 15 * 3600;
+  tick();
+  expect(label.textContent).toBe('Third');
+  expect(third.className).toBe('program-bar current');
+  now = 36 * 3600 + 1;
+  tick();
+  expect(first.className).toBe('program-bar past');
+  expect(second.className).toBe('program-bar catchup');
+});
+
+test.each([
+  ['empty schedule', []],
+  ['before the window', [{ start: 0, stop: 3600 }]],
+  ['after the window', [{ start: 7200, stop: 7300 }]],
+  ['too narrow to draw', [{ start: 3600, stop: 3601 }]]
+])('an empty guide row plays live by mouse and keyboard (%s)', (_scenario, programs) => {
+  const { context } = player('live', 1);
+  context.timelineStart = 3600;
+  context.epgSchedule = { 'id-0': programs };
+  context.document.querySelectorAll = () => [];
+  const played = [];
+  context.playStream = stream => played.push(stream);
+  context.renderTimeline();
+  const row = context.epgRowsEl.children[0];
+  expect(row.children).toHaveLength(0);
+  expect(row.tabIndex).toBe(0);
+  row.onclick();
+  row.onkeydown({ key: 'Enter', preventDefault() {} });
+  expect(played).toEqual([context.allChannels[0], context.allChannels[0]]);
+});
 
 function clickArchive(url, { days = 2, start = 3601, stop = 7202, now = 43200 } = {}) {
   const { context, notices } = guide();

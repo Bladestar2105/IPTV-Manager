@@ -7,7 +7,7 @@ import { isAdultCategory, sanitizeErrorMessage } from '../utils/helpers.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { prePopulateProviderIconCache } from './logoResolver.js';
 import { isTrustedMappingAssignment } from './userChannelAssignmentService.js';
-import { describeCatalogFailures, fetchProviderCatalog } from './providerCatalogSyncService.js';
+import { describeCatalogFailures, fetchProviderCatalog, isPlaylistChannel } from './providerCatalogSyncService.js';
 import { captureSyncSnapshot, recordSyncSnapshot, scheduleSyncFollowups } from './ai/syncHistory.js';
 import { acquireProviderLock, describeLockConflict } from './providerLockService.js';
 import { immediateTransaction } from '../database/sqliteWrites.js';
@@ -150,10 +150,12 @@ export function deleteAllProviderChannels(database, providerId) {
 }
 
 export function selectStaleProviderChannels(existingChannels, seenRemoteIdsByType, cleanupTypes) {
-  return existingChannels.filter(row => {
+  const stale = [];
+  for (const row of existingChannels) {
     const type = row.stream_type || 'live';
-    return cleanupTypes.has(type) && !seenRemoteIdsByType.get(type)?.has(Number(row.remote_stream_id));
-  });
+    if (cleanupTypes.has(type) && !seenRemoteIdsByType.get(type)?.has(Number(row.remote_stream_id))) stale.push(row);
+  }
+  return stale;
 }
 
 function updateProviderSyncState(database, providerId, streamType, snapshotCount, localCount, timestamp) {
@@ -513,7 +515,7 @@ export async function performSync(providerId, userId, options = {}) {
     console.info(`Starting sync for provider ${provider.name} (user ${userId})`);
 
     // Fetch and normalize the provider catalog before applying local mappings.
-    const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures } =
+    const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures, m3uMode = false } =
       await fetchProviderCatalog(fetchProvider);
     catalogFailures = failures || [];
 
@@ -548,27 +550,22 @@ export async function performSync(providerId, userId, options = {}) {
 
       // Create lookup map
       const mappingLookup = new Map(); // Key: "catId_type"
+      let invalidMappingCount = 0;
       for (const m of allMappings) {
-        const key = `${m.provider_category_id}_${m.category_type || 'live'}`;
         const mappingType = m.category_type || 'live';
+        const key = `${m.provider_category_id}_${mappingType}`;
         const targetId = Number(m.mapping_user_category_id) || 0;
         const targetValid = !targetId || (
           Number(m.target_user_id) === Number(m.user_id) &&
           (m.target_category_type || 'live') === mappingType
         );
+        if (targetId > 0 && !targetValid) invalidMappingCount++;
         mappingLookup.set(key, {
           ...m,
           user_category_id: targetValid && targetId ? targetId : null,
           target_valid: targetValid
         });
       }
-      const invalidMappingCount = allMappings.filter(m => {
-        const targetId = Number(m.mapping_user_category_id) || 0;
-        return targetId > 0 && (
-          Number(m.target_user_id) !== Number(m.user_id) ||
-          (m.target_category_type || 'live') !== (m.category_type || 'live')
-        );
-      }).length;
       if (invalidMappingCount > 0) {
         console.warn(`Ignored ${invalidMappingCount} invalid category mapping target(s) for provider ${providerId}`);
       }
@@ -587,12 +584,20 @@ export async function performSync(providerId, userId, options = {}) {
       `);
       const updateChannelOrder = db.prepare('UPDATE provider_channels SET original_sort_order = ? WHERE id = ?');
 
-      // Optimized: Pre-fetch all channels to avoid N+1 query and allow change detection
-      const existingChannels = db.prepare(EXISTING_CHANNELS_SQL).all(providerId);
-
+      // A fallback playlist and the API share the provider's unique remote-ID
+      // space. Neither source can remove or take over the other's assignments.
       const existingMap = new Map();
-      for (const row of existingChannels) {
-        existingMap.set(Number(row.remote_stream_id), row);
+      const localCounts = new Map();
+      const otherSourceIds = new Set();
+      for (const row of db.prepare(EXISTING_CHANNELS_SQL).all(providerId)) {
+        const remoteId = Number(row.remote_stream_id);
+        if (isPlaylistChannel(row) !== m3uMode) {
+          otherSourceIds.add(remoteId);
+          continue;
+        }
+        const type = row.stream_type || 'live';
+        localCounts.set(type, (localCounts.get(type) || 0) + 1);
+        existingMap.set(remoteId, row);
       }
 
       const seenRemoteIdsByType = new Map();
@@ -600,7 +605,7 @@ export async function performSync(providerId, userId, options = {}) {
       for (let i = 0; i < allChannels.length; i++) {
         const channel = allChannels[i];
         const remoteId = Number(channel.stream_id || channel.series_id || channel.id || 0);
-        if (remoteId > 0) {
+        if (remoteId > 0 && !otherSourceIds.has(remoteId)) {
           const streamType = channel.stream_type || 'live';
           const existingRow = existingMap.get(remoteId);
           const existingType = existingRow?.stream_type || 'live';
@@ -621,18 +626,16 @@ export async function performSync(providerId, userId, options = {}) {
       for (const streamType of completeStreamTypes) {
         const snapshot = snapshotStates.get(streamType);
         if (!snapshot) continue;
-        const localCount = existingChannels.reduce(
-          (count, row) => count + ((row.stream_type || 'live') === streamType ? 1 : 0),
-          0
-        );
-        if (updateProviderSyncState(db, providerId, streamType, snapshot.count, localCount, startTime)) {
+        const localCount = localCounts.get(streamType) || 0;
+        const stateKey = m3uMode ? `m3u:${streamType}` : streamType;
+        if (updateProviderSyncState(db, providerId, stateKey, snapshot.count, localCount, startTime)) {
           cleanupTypes.add(streamType);
         }
       }
 
       // A remote ID can be reused by an unrelated stream type. Retire confirmed
       // losses first so replacements get fresh IDs and cannot inherit grants.
-      const staleRows = selectStaleProviderChannels(existingChannels, seenRemoteIdsByType, cleanupTypes);
+      const staleRows = selectStaleProviderChannels(existingMap.values(), seenRemoteIdsByType, cleanupTypes);
       deleteProviderChannelsByIds(db, providerId, staleRows.map(row => row.id));
       for (const row of staleRows) existingMap.delete(Number(row.remote_stream_id));
 
@@ -845,7 +848,10 @@ export async function performSync(providerId, userId, options = {}) {
           delete meta.episode_run_time;
 
           if(ch.backdrop_path) meta.backdrop_path = ch.backdrop_path;
-          if(ch.original_url) meta.original_url = ch.original_url; // Store original URL for M3U streams
+          if (ch.original_url) meta.original_url = ch.original_url;
+          // Both sources can supply a URL. Never take the source from provider metadata.
+          if (meta.original_url) meta._catalog_source = m3uMode ? 'm3u' : 'xtream';
+          else delete meta._catalog_source;
           // last_modified from get_series gates the per-series episode sync
           if(ch.last_modified !== undefined && ch.last_modified !== null && ch.last_modified !== '') meta.last_modified = String(ch.last_modified);
 

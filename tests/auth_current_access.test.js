@@ -19,6 +19,7 @@ const { accountRow } = await import('../src/services/ai/codex/identity.js');
 const app = express();
 app.use(express.json());
 const { default: epgRoutes } = await import('../src/routes/epg.js');
+const { default: authRoutes } = await import('../src/routes/auth.js');
 app.use('/api', epgRoutes);
 app.post('/login', login);
 app.get('/protected', authenticateToken, (req, res) => res.json({ ok: true }));
@@ -171,6 +172,34 @@ describe('current IPTV account and share access', () => {
     expect((await request(app).get('/api/epg/schedule').auth(token, { type: 'bearer' })).status).toBe(200);
     db.prepare(sql).run(userId);
     expect((await request(app).get('/api/epg/schedule').auth(token, { type: 'bearer' })).status).toBe(status);
+  });
+
+  it.each([
+    { connection: 'HTTP', tls: false, trust: false, forwarded: false, secure: false },
+    { connection: 'HTTPS', tls: true, trust: false, forwarded: false, secure: true },
+    { connection: 'untrusted proxy', tls: false, trust: false, forwarded: true, secure: false },
+    { connection: 'trusted HTTPS proxy', tls: false, trust: 'loopback', forwarded: true, secure: true },
+  ])('sets the player cookie for $connection in production', async ({tls, trust, forwarded, secure}) => {
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      const player = express();
+      player.set('trust proxy', trust);
+      player.use(express.json());
+      // Simulate the transport flag Express reads from a TLS socket.
+      if (tls) player.use((req, _res, next) => { req.socket.encrypted = true; next(); });
+      player.use('/api', authRoutes);
+      const token = generateToken(db.prepare('SELECT * FROM users WHERE id=?').get(userId));
+      const post = request(player).post('/api/player/token').auth(token, {type:'bearer'});
+      if (forwarded) post.set('X-Forwarded-Proto', 'https');
+      const response = await post.send({user_id:userId}).expect(200);
+      const [cookie] = response.headers['set-cookie'];
+      expect(cookie).toMatch(/^player_session=/);
+      expect(cookie).toContain('HttpOnly');
+      expect(cookie).toContain('SameSite=Strict');
+      expect(cookie.split('; ').includes('Secure')).toBe(secure);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('keeps current Xtream authentication available for player schedules', async () => {

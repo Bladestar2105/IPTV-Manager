@@ -16,6 +16,11 @@ stream, share, and HDHomeRun endpoints use their own token or credential checks.
 - `POST /api/change-password`
 - `POST /api/player/token`
 
+`POST /api/player/token` returns a temporary playback token and sets the
+matching `player_session` cookie for six hours. The browser needs both.
+The cookie has `HttpOnly` and `SameSite=Strict`. The `Secure` attribute
+depends on the [request protocol and proxy trust](CONFIGURATION.md#https-and-player-sessions).
+
 A normal-user password change updates the encrypted credentials used for client
 links and revokes temporary player tokens and Stalker sessions in the same
 transaction. It also clears the handling worker's credential and token caches.
@@ -328,6 +333,10 @@ Poll `GET /api/maintenance-jobs` for an array of job records containing `id`,
 `user_id`, `status`, `created_at`, `updated_at`, and optional `result`/`error`.
 Statuses are `queued`, `running`, `success`, `partial`, or `error`. Records omit
 upstream URLs and credentials; permissions are checked again before execution.
+Ready jobs run in order of availability, with ties broken by job ID. A lock
+defers a job for five seconds so other ready jobs can run. If a partial
+catalog import is followed by an EPG failure or deferral, `result.warning`
+describes both outcomes.
 
 `POST /api/providers/:id/sync` requires an existing `user_id` in the body and
 reports the outcome of the run:
@@ -383,6 +392,14 @@ empty snapshot preserves an existing local catalog, while a second consecutive
 authoritative empty snapshot permits cleanup. Failed, invalid, or incomplete
 responses do not advance the empty-snapshot counter. A provider with no local
 rows may accept an empty catalog immediately.
+
+Live TV, movies and series are counted separately, including in mixed M3U
+playlists. A movie-only playlist therefore counts as an empty live snapshot.
+An M3U fallback only updates its own playlist entries. Xtream API results and
+playlists have independent counters. A remote ID already in use stays with
+its source. For entries with an original URL, sync records the source when
+writing the entry. Older entries lack that marker, so the first sync infers
+M3U ownership when the stored ID matches the playlist hash of the URL.
 
 If several media types share a remote ID, the existing type keeps that ID
 until its removal is confirmed. A replacement of a different type gets a new

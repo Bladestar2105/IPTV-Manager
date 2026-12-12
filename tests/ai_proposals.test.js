@@ -403,6 +403,37 @@ it('never implicitly hides every member of a duplicate group',()=>{
   expect(()=>createProposal(actor,{...payload,feature:'duplicates'},[
     {type:'hide_channel',user_channel_id:1111,value:true},{type:'hide_channel',user_channel_id:1112,value:true}],'')).toThrow(/AI_DUPLICATE_SURVIVOR_REQUIRED/);
 });
+it('scans authorized peers once for a batch of hides and rechecks the surviving assignment',()=>{
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<159)
+    INSERT INTO provider_channels(id,provider_id,remote_stream_id,name,epg_channel_id)
+      SELECT 2000+i,811,2000+i,'Local '||(i/2)||CASE i%2 WHEN 0 THEN ' HD' ELSE ' SD' END,'epg-'||(i/2) FROM n;
+    INSERT INTO user_channels(id,user_category_id,provider_channel_id,sort_order)
+      SELECT id+1000,1011,id,id FROM provider_channels WHERE id>=2000;`);
+  const actions=Array.from({length:80},(_,i)=>({type:'hide_channel',user_channel_id:3000+i*2,value:true}));
+  const prepare=vi.spyOn(db,'prepare');
+  let proposal;
+  try {
+    proposal=createProposal(actor,{...payload,feature:'duplicates'},actions);
+    expect(prepare.mock.calls.filter(([sql])=>/FROM authorized_user_channels uc/.test(sql))).toHaveLength(1);
+  } finally { prepare.mockRestore(); }
+  expect(proposal.actions).toHaveLength(80);
+  db.exec('UPDATE user_channels SET authorization_revoked=1 WHERE id=3159');
+  expect(()=>applyProposal(actor,proposal.id,{action_ids:[proposal.actions.at(-1).id],idempotency_key:'revoked-survivor'}))
+    .toThrow(/AI_SOURCE_UNAVAILABLE/);
+});
+it('requires a visible peer with the same type and EPG ID outside all explicitly and implicitly hidden entries',()=>{
+  const hide=user_channel_id=>({type:'hide_channel',user_channel_id,value:true});
+  const input={...payload,feature:'duplicates',selected_ids:[1112]};
+  db.exec(`UPDATE provider_channels SET name='DE | News HD',epg_channel_id='other' WHERE id=912;
+    UPDATE provider_channels SET name='DE | News SD' WHERE id=913;`);
+  expect(()=>createProposal(actor,input,[hide(1111)])).toThrow(/AI_REGIONAL_VARIANT_PROTECTED/);
+  db.exec("UPDATE provider_channels SET stream_type='movie',epg_channel_id='' WHERE id=912");
+  expect(()=>createProposal(actor,input,[hide(1111)])).toThrow(/AI_REGIONAL_VARIANT_PROTECTED/);
+  db.exec("UPDATE provider_channels SET stream_type='live' WHERE id=912");
+  expect(()=>createProposal(actor,input,[hide(1111),hide(1112)])).toThrow(/AI_DUPLICATE_SURVIVOR_REQUIRED/);
+  db.exec('UPDATE user_channels SET is_hidden=1 WHERE id=1112');
+  expect(()=>createProposal(actor,input,[hide(1111)])).toThrow(/AI_REGIONAL_VARIANT_PROTECTED/);
+});
 it('does not authorize another user catalog merely because the actor is admin',()=>{
   const admin={id:711,is_admin:true};
   expect(()=>createProposal(admin,{...payload,feature:'list'},[{type:'assign_channel',provider_channel_id:913,category_id:1011}],'')).toThrow(/AI_FORBIDDEN/);

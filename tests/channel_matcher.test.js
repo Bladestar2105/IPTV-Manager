@@ -103,10 +103,8 @@ describe('ChannelMatcher', () => {
     });
 
     it('matches fuzzy names', () => {
-        const result = matcher.match('Sky Cin. Action');
-        // The shorter abbreviation can fall below the fuzzy threshold.
-        const result2 = matcher.match('Sky Cinema Act');
-        expect(result2.epgChannel.id).toBe('10');
+        expect(matcher.match('Sky Cin. Action').epgChannel).toBeNull();
+        expect(matcher.match('Sky Cinema Act').epgChannel.id).toBe('10');
     });
 
     it('strips "rec" tag from channel name', () => {
@@ -164,10 +162,11 @@ describe('ChannelMatcher', () => {
         ];
         const sparseMatcher = new ChannelMatcher(sparseChannels);
 
-        const result = sparseMatcher.match('A B Super Long Search Term That Is Dense');
-        // Score candidates directly without the global matcher's acceptance threshold.
+        const query = 'A B Super Long Search Term That Is Dense';
+        expect(sparseMatcher.match(query).epgChannel).toBeNull();
 
-        const parsed = sparseMatcher.parseChannelName('A B Super Long Search Term That Is Dense');
+        // Score candidates directly without the global matcher's acceptance threshold.
+        const parsed = sparseMatcher.parseChannelName(query);
         const best = sparseMatcher.findBestSimilarity(parsed, sparseMatcher.parsedEpgChannels);
 
         expect(best.channel).toBeDefined();
