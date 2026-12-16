@@ -268,6 +268,22 @@ describe('Provider Controller - Backup URLs', () => {
         );
     });
 
+    it('never appends default XMLTV credentials to a direct playlist during a bulk move', async () => {
+        const from_url = 'https://old.test';
+        const to_url = 'https://new.test/list?token=signed';
+        const epg_url = from_url + '/xmltv.php?username=u&password=p';
+        mockAll.mockReturnValue([
+            { id: 1, url: from_url, epg_url },
+            { id: 2, url: from_url, epg_url, backup_urls: '["https://backup.test/"]' },
+        ]);
+        const req = { user: { is_admin: true, username: 'admin' }, body: { from_url, to_url }, ip: '127.0.0.1' };
+        const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
+        await providerController.bulkUpdateProviderUrls(req, res);
+        expect(res.json).toHaveBeenCalledWith({ success: true, updated: 2 });
+        expect(mockRun).toHaveBeenCalledWith(to_url, '', 1);
+        expect(mockRun).toHaveBeenCalledWith(to_url, 'https://backup.test/xmltv.php?username=u&password=p', 2);
+    });
+
     it('bulkUpdateProviderUrls should reject non-admin users', async () => {
         const req = {
             user: { is_admin: false },

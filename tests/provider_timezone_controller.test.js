@@ -137,4 +137,32 @@ describe('provider timeshift timezone API', () => {
     expect(body.destroyed).toBe(true);
   });
 
+  it.each([false, true])('keeps Xtream credentials off signed playlists with a panel backup of %s', async withPanel => {
+    const user = { id: 1, is_admin: true };
+    const body = { ...providerBody(), url: 'https://list.test/watch?token=signed', max_connections: '', epg_url: '',
+      backup_urls: ['https://mirror.test/list#fragment', ...(withPanel ? ['https://panel.test/base/'] : [])] };
+    const api = 'https://panel.test/base/player_api.php?username=user&password=pass';
+    const guide = 'https://panel.test/base/xmltv.php?username=user&password=pass';
+    const category = { category_id: '13', category_name: 'Drama' };
+    fetchSafe.mockClear().mockImplementation(async url => ({
+      ok: true, json: async () => url.includes('&action=') ? [category] : { user_info: { max_connections: '4' } },
+    }));
+    try {
+      const create = response();
+      await providerController.createProvider({ body, user }, create);
+      const id = create.json.mock.calls[0][0].id;
+      const stored = () => db.prepare('SELECT url, epg_url, max_connections FROM providers WHERE id=?').get(id);
+      const expected = { url: body.url, epg_url: withPanel ? guide : '', max_connections: withPanel ? 4 : 0 };
+      expect(stored()).toEqual(expected);
+      const update = response();
+      await providerController.updateProvider({ params: { id }, body: { ...body, password: '********' }, user }, update);
+      expect(update.json).toHaveBeenCalledWith({ success: true });
+      expect(stored()).toEqual(expected);
+      const categories = response();
+      await providerController.getProviderCategories({ params: { id }, query: { type: 'movie' }, user }, categories);
+      expect(categories.json).toHaveBeenCalledWith(withPanel ? [expect.objectContaining(category)] : []);
+      expect(fetchSafe.mock.calls.map(([url]) => url)).toEqual(withPanel ? [guide, api, api, api + '&action=get_vod_categories'] : []);
+    } finally { fetchSafe.mockReset(); }
+  });
+
 });

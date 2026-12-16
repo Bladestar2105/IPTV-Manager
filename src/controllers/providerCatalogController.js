@@ -4,6 +4,7 @@ import db from '../database/db.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { decrypt } from '../utils/crypto.js';
 import { isAdultCategory } from '../utils/helpers.js';
+import { providerBaseUrls } from '../utils/providerUrls.js';
 
 export const getProviderChannels = (req, res) => {
   try {
@@ -88,10 +89,11 @@ export const getProviderCategories = async (req, res) => {
         return res.status(403).json({error: 'Access denied'});
     }
 
+    const [baseUrl] = providerBaseUrls(provider);
+    if (!baseUrl) return res.json([]);
     const decryptedPassword = decrypt(provider.password);
 
     let categories = [];
-    const baseUrl = provider.url.replace(/\/+$/, '');
     const authParams = `username=${encodeURIComponent(provider.username)}&password=${encodeURIComponent(decryptedPassword)}`;
     let action = 'get_live_categories';
 

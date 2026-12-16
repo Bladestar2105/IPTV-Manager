@@ -36,6 +36,27 @@ function provider(data, etag = '"v1"') {
 }
 beforeEach(() => { fetchSafe.mockReset(); });
 describe('client media relay', () => {
+  it.each([null, '"v1"'])('blocks signed HLS links in generic ranges starting after the manifest header (ETag %s)', async etag => {
+    const data = Buffer.from('\uFEFF#EXTM3U\n#EXTINF:4,\nhttps://media.example/segment.ts?signature=secret\n');
+    const url = 'https://media.example/movie/123?token=sample';
+    const response = (start, end, status) => {
+      const result = upstream(data, start, end, etag, status);
+      result.headers.set('content-type', 'application/octet-stream');
+      return result;
+    };
+    fetchSafe.mockImplementation(async (_url, { headers }) => {
+      const range = new Headers(headers).get('range');
+      if (!range) return response(0, data.length - 1, 200);
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range);
+      return response(Number(start), Number(end), 206);
+    });
+    const read = async () => {
+      const result = await prepareClientMediaResponse(response(8, data.length - 1, 206), { url });
+      return collect(result.body);
+    };
+    await expect(read()).rejects.toThrow(/safely/);
+    expect(fetchSafe).toHaveBeenCalledOnce();
+  });
   it.each([
     ['video/x-matroska', 'https://provider.example/movie.mkv', undefined],
     ['application/octet-stream', 'https://provider.example/movie.mkv', undefined],

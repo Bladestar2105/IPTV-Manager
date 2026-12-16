@@ -8,18 +8,19 @@ import streamManager from '../services/streamManager.js';
 import { getXtreamUser } from '../services/authService.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { episodeNameCache } from '../services/episodeCache.js';
-import { decrypt } from '../utils/crypto.js';
 import { DEFAULT_USER_AGENT } from '../config/constants.js';
 import {
   attachResponseCleanup,
   attachStreamHeartbeat,
-  buildBackupUrls,
+  buildPlaybackUrls,
+  buildXtreamPlaybackUrls,
   buildStreamHeaders,
   createSafeCleanup,
   fetchWithBackups,
   getChannel,
   getSeriesEpisode,
   hasSelectedVodTracks,
+  inspectPlaybackResponse,
   recordStreamStat,
   reserveChannelSession,
   reserveProviderSession,
@@ -34,8 +35,7 @@ import {
 const MANIFEST_BODY_TIMEOUT_MS = resolveBudget(process.env.MANIFEST_BODY_TIMEOUT_MS, 30000, 1000, Number.MAX_SAFE_INTEGER, 'MANIFEST_BODY_TIMEOUT_MS');
 const MANIFEST_MAX_BYTES = resolveBudget(process.env.MANIFEST_MAX_BYTES, 32 * 1024 * 1024, 64 * 1024, Number.MAX_SAFE_INTEGER, 'MANIFEST_MAX_BYTES');
 
-async function sendVodManifest(req, res, upstream, sourceUrl, user, headers, session) {
-  const kind = isClientManifest(upstream.headers.get('content-type'), upstream.url || sourceUrl);
+async function sendVodManifest(req, res, upstream, sourceUrl, user, headers, session, kind = isClientManifest(upstream.headers.get('content-type'), upstream.url || sourceUrl)) {
   if (!kind) return false;
   const text = await readBodyWithLimit(upstream, { timeoutMs: MANIFEST_BODY_TIMEOUT_MS, maxBytes: MANIFEST_MAX_BYTES });
   const nextContext = withUpstreamCookies(headers, upstream, sourceUrl);
@@ -75,12 +75,7 @@ export const proxyMovie = async (req, res) => {
     const shouldTranscode = req.query.transcode === 'true' || hasSelectedVodTracks(req);
     if (!await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: !isProbe && shouldTranscode })) return;
 
-    channel.provider_pass = decrypt(channel.provider_pass);
-    const base = channel.provider_url.replace(/\/+$/, '');
-    const remoteUrl = `${base}/movie/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.${ext}`;
-    const backupStreamUrls = buildBackupUrls(channel.backup_urls, (bBase) => {
-        return `${bBase}/movie/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.${ext}`;
-    }, 'Movie');
+    const { remoteUrl, backupStreamUrls } = buildPlaybackUrls(channel, 'movie', ext);
     const { headers } = buildStreamHeaders(channel.user_agent, channel.metadata, 'Movie');
 
     if (isProbe) {
@@ -110,15 +105,17 @@ export const proxyMovie = async (req, res) => {
             redirect: 'follow'
         }, { req, res });
         let upstream = result.response;
-        if (await sendVodManifest(req, res, upstream, result.selectedUrl || remoteUrl, user, headers, {
+        const sourceUrl = result.selectedUrl || remoteUrl;
+        const { kind, mediaPrefix } = await inspectPlaybackResponse(req, res, upstream, sourceUrl, channel.playlist_url);
+        if (await sendVodManifest(req, res, upstream, sourceUrl, user, headers, {
           channelName: sessionName, providerId: channel.provider_id, channelId: channel.user_channel_id || channel.id,
-        })) {
+        }, kind)) {
           cleanup();
           return;
         }
 
         if (await sendPlaybackDocument(res, upstream)) { cleanup(); return; }
-        upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl: result.selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, releaseSession: cleanup });
+        upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, releaseSession: cleanup, mediaPrefix });
         if (!upstream) return;
         await streamManager.cleanupSession(user.id, req.ip, sessionName, channel.provider_id, connectionId);
         res.status(upstream.status);
@@ -202,13 +199,7 @@ export const proxySeries = async (req, res) => {
     const availableProvider = await reserveProviderSession(connectionId, user, provider, req, res, sessionName, { dedupe: !isProbe && shouldTranscode });
     if (!availableProvider) return;
 
-    availableProvider.password = decrypt(availableProvider.password);
-
-    const base = availableProvider.url.replace(/\/+$/, '');
-    const remoteUrl = `${base}/series/${encodeURIComponent(availableProvider.username)}/${encodeURIComponent(availableProvider.password)}/${remoteEpisodeId}.${ext}`;
-    const backupStreamUrls = buildBackupUrls(availableProvider.backup_urls, (bBase) => {
-        return `${bBase}/series/${encodeURIComponent(availableProvider.username)}/${encodeURIComponent(availableProvider.password)}/${remoteEpisodeId}.${ext}`;
-    }, 'Series');
+    const { remoteUrl, backupStreamUrls } = buildXtreamPlaybackUrls(availableProvider, 'series', `${remoteEpisodeId}.${ext}`);
     const headers = {
       'User-Agent': availableProvider.user_agent || DEFAULT_USER_AGENT,
       'Connection': 'keep-alive'

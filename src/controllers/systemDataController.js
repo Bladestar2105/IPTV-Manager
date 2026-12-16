@@ -1,6 +1,8 @@
 import fs from 'fs';
 import zlib from 'zlib';
 import crypto from 'crypto';
+import bcrypt from 'bcrypt';
+import { BCRYPT_ROUNDS, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_JSON_BYTES } from '../config/constants.js';
 import db from '../database/db.js';
 import { immediateTransaction } from '../database/sqliteWrites.js';
 import { encryptWithPassword, decryptWithPassword, decrypt, encrypt } from '../utils/crypto.js';
@@ -34,6 +36,7 @@ function readExportSnapshot(userId) {
     version: 2,
     assignment_provenance_version: 1,
     otp_secret_encoding: 'plaintext-v1',
+    client_password_encoding: 'plaintext-v1',
     timestamp: Date.now(),
     users,
     providers: [],
@@ -93,7 +96,7 @@ export const exportData = (req, res) => {
     exportData.users = exportData.users.map(user => {
       const otpSecret = decrypt(user.otp_secret);
       if (user.otp_enabled && !otpSecret) throw new Error('Cannot export an enabled OTP secret that cannot be decrypted');
-      return { ...user, otp_secret: otpSecret || null };
+      return { ...user, otp_secret: otpSecret || null, plain_password: decrypt(user.plain_password) || null };
     });
 
     for (const provider of exportData.providers) {
@@ -101,9 +104,19 @@ export const exportData = (req, res) => {
     }
 
     const jsonStr = JSON.stringify(exportData);
+    if (Buffer.byteLength(jsonStr, 'utf8') > MAX_ARCHIVE_JSON_BYTES) {
+      return res.status(413).json({
+        error: `Uncompressed export exceeds ${MAX_ARCHIVE_JSON_BYTES / 1024 / 1024} MiB. Export individual users or reduce the catalog size.`
+      });
+    }
     const compressed = zlib.gzipSync(jsonStr);
 
     const encrypted = encryptWithPassword(compressed, password);
+    if (encrypted.length > MAX_ARCHIVE_BYTES) {
+      return res.status(413).json({
+        error: `Encrypted export exceeds ${MAX_ARCHIVE_BYTES / 1024 / 1024} MiB. Export individual users or reduce the catalog size.`
+      });
+    }
 
     res.setHeader('Content-Disposition', `attachment; filename="iptv_export_${Date.now()}.bin"`);
     res.setHeader('Content-Type', 'application/octet-stream');
@@ -185,8 +198,7 @@ async function decodeImportFile(tempPath, password) {
 
   let jsonStr;
   try {
-    // Bound decompressed JSON to 200 MiB before parsing it.
-    jsonStr = zlib.gunzipSync(compressed, { maxOutputLength: 200 * 1024 * 1024 }).toString('utf8');
+    jsonStr = zlib.gunzipSync(compressed, { maxOutputLength: MAX_ARCHIVE_JSON_BYTES }).toString('utf8');
   } catch {
     return { error: { error: 'Decompression failed or file too large.' } };
   }
@@ -230,6 +242,17 @@ async function validateImportedProviders(providers) {
   return null;
 }
 
+async function restoreClientPassword(user, encoding) {
+  const password = encoding === 'plaintext-v1' ? user.plain_password : decrypt(user.plain_password);
+  if (typeof password !== 'string' || !password) return null;
+
+  // An old copy can belong to a different key or be stale. Never trust an
+  // archive to select an arbitrarily expensive bcrypt cost for this check.
+  const hash = /^\$2b\$(\d{2})\$[./A-Za-z0-9]{53}$/.exec(user.password);
+  if (!hash || Number(hash[1]) > Math.max(12, BCRYPT_ROUNDS)) return null;
+  return await bcrypt.compare(password, user.password) ? encrypt(password) : null;
+}
+
 export const importData = async (req, res) => {
   const tempPath = req.file?.path;
   try {
@@ -252,6 +275,9 @@ export const importData = async (req, res) => {
     if (importData.otp_secret_encoding !== undefined && importData.otp_secret_encoding !== 'plaintext-v1') {
       return res.status(400).json({error: 'Unsupported OTP secret encoding'});
     }
+    if (importData.client_password_encoding !== undefined && importData.client_password_encoding !== 'plaintext-v1') {
+      return res.status(400).json({error: 'Unsupported client password encoding'});
+    }
     const epgMappings = importData.epg_channel_mappings ?? [];
     if (!Array.isArray(epgMappings) || epgMappings.some(mapping =>
       !Number.isSafeInteger(mapping?.provider_channel_id) || mapping.provider_channel_id <= 0 || typeof mapping.epg_channel_id !== 'string'
@@ -263,6 +289,11 @@ export const importData = async (req, res) => {
 
     const providerValidationError = await validateImportedProviders(importData.providers || []);
     if (providerValidationError) return res.status(400).json(providerValidationError);
+
+    // Finish asynchronous password checks before taking the SQLite write lock.
+    for (const user of importData.users) {
+      user.plain_password = await restoreClientPassword(user, importData.client_password_encoding);
+    }
 
     const stats = {
       users_imported: 0,
@@ -291,8 +322,8 @@ export const importData = async (req, res) => {
 
       // Reuse the insert statement across imported users.
       const insertUserStmt = db.prepare(`
-        INSERT INTO users (username, password, is_active, webui_access, provider_access, hdhr_enabled, hdhr_token, otp_enabled, otp_secret, max_connections, expiry_date, allowed_countries, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (username, password, plain_password, is_active, webui_access, provider_access, hdhr_enabled, hdhr_token, otp_enabled, otp_secret, max_connections, expiry_date, allowed_countries, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const user of importData.users) {
@@ -327,6 +358,7 @@ export const importData = async (req, res) => {
         const info = insertUserStmt.run(
           user.username,
           user.password,
+          user.plain_password,
           isActive,
           webuiAccess,
           providerAccess,

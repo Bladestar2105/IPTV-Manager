@@ -1,3 +1,4 @@
+import { migrateSeriesEpisodes } from '../src/database/migrationCatalog.js';
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 
@@ -76,27 +77,11 @@ describe('Series episode sync', () => {
         metadata TEXT,
         UNIQUE(provider_id, remote_stream_id)
       );
-      CREATE TABLE provider_series_episodes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source_key TEXT NOT NULL,
-        series_remote_id INTEGER NOT NULL,
-        remote_episode_id INTEGER NOT NULL,
-        season INTEGER DEFAULT 0,
-        episode_num INTEGER DEFAULT 0,
-        title TEXT DEFAULT '',
-        container_extension TEXT DEFAULT 'mp4',
-        logo TEXT DEFAULT '',
-        added TEXT DEFAULT '',
-        UNIQUE(source_key, series_remote_id, remote_episode_id)
-      );
-      CREATE TABLE provider_series_state (
-        source_key TEXT NOT NULL,
-        series_remote_id INTEGER NOT NULL,
-        last_modified TEXT DEFAULT '',
-        synced_at INTEGER DEFAULT 0,
-        PRIMARY KEY (source_key, series_remote_id)
-      );
+      CREATE TABLE user_channels (id INTEGER PRIMARY KEY);
+      CREATE TABLE sync_configs (provider_id INTEGER UNIQUE);
+      CREATE TABLE sync_logs (id INTEGER PRIMARY KEY, provider_id INTEGER, status TEXT);
     `);
+    migrateSeriesEpisodes(memDb);
     // Two provider rows for the SAME upstream panel (different users/credentials)
     memDb.prepare('INSERT INTO providers (id, name, url, username, password) VALUES (1, ?, ?, ?, ?)')
       .run('Account A', 'http://prov.example', 'userA', 'passA');
@@ -111,6 +96,7 @@ describe('Series episode sync', () => {
 
   beforeEach(() => {
     fetchSafeMock.mockReset();
+    memDb.prepare('DELETE FROM provider_episode_sync').run();
     memDb.prepare('DELETE FROM provider_channels').run();
     memDb.prepare('DELETE FROM provider_series_episodes').run();
     memDb.prepare('DELETE FROM provider_series_state').run();
@@ -420,7 +406,18 @@ describe('Series episode sync', () => {
       expect(fetchSafeMock).not.toHaveBeenCalled();
     });
 
-    it('does not wipe episodes on error payloads', async () => {
+    it('uses the Xtream source marker for a series that also advertises an original URL', async () => {
+      memDb.exec(`INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type, metadata)
+        VALUES (1, 555, 'Show', 'series', '{"original_url":"https://panel.example/show","_catalog_source":"xtream"}')`);
+      fetchSafeMock.mockResolvedValue(seriesInfoResponse({ 1: [{ id: 101 }] }));
+      expect((await syncSeriesEpisodes(1)).synced).toBe(1);
+      expect((await syncSeriesEpisode(1, 555)).synced).toBe(1);
+    });
+
+    it.each([
+      { user_info: { auth: 0 } }, { info: { name: 'Missing episodes' } },
+      { episodes: 'bad' }, { episodes: { 1: [{ id: 1 }, null] } },
+    ])('does not wipe episodes on error payloads %j', async payload => {
       memDb.prepare(`INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type, metadata)
         VALUES (1, 555, 'Test Show', 'series', '{"last_modified":"3000"}')`).run();
       memDb.prepare(`INSERT INTO provider_series_state (source_key, series_remote_id, last_modified, synced_at)
@@ -428,7 +425,7 @@ describe('Series episode sync', () => {
       memDb.prepare(`INSERT INTO provider_series_episodes (source_key, series_remote_id, remote_episode_id)
         VALUES (?, 555, 100)`).run(SOURCE);
 
-      fetchSafeMock.mockResolvedValue({ ok: true, json: async () => ({ user_info: { auth: 0 } }) });
+      fetchSafeMock.mockResolvedValue({ ok: true, json: async () => payload });
 
       const result = await syncSeriesEpisodes(1);
       expect(result.failed).toBe(1);

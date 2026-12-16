@@ -149,7 +149,7 @@ export function rewriteMp4Metadata(buffer, mapUrl, { maxMetadataBytes = MAX_META
   return result;
 }
 
-export function createMp4PrivacyTransform(mapUrl, { maxMetadataBytes = MAX_METADATA, isMp4 = false } = {}) {
+export function createMp4PrivacyTransform(mapUrl, { maxMetadataBytes = MAX_METADATA, isMp4 = false, validatePrefix } = {}) {
   validateLimit(maxMetadataBytes);
   let pending = Buffer.alloc(0);
   // An authoritative MP4 response must never fall back to raw passthrough.
@@ -197,6 +197,10 @@ export function createMp4PrivacyTransform(mapUrl, { maxMetadataBytes = MAX_METAD
         pending = Buffer.concat([pending, input.subarray(0, take)]);
         input = input.subarray(take);
         if (pending.length < 8) continue;
+        if (validatePrefix) {
+          validatePrefix(pending);
+          validatePrefix = undefined;
+        }
         if (mode === 'sniff') {
           const type = pending.toString('latin1', 4, 8);
           // ISO-BMFF permits unknown boxes before movie fragments. Their

@@ -15,7 +15,8 @@ vi.mock('../src/utils/helpers.js', async original => ({
   safeLookup: (hostname, options, callback) => dns.lookup(hostname, options, callback),
 }));
 
-const { buildBackupUrls, fetchWithBackups } = await import('../src/controllers/streamControllerHelpers.js');
+const { fetchWithBackups } = await import('../src/controllers/streamControllerHelpers.js');
+const { providerBaseUrls } = await import('../src/utils/providerUrls.js');
 let server, base;
 const requests = [];
 const sockets = new Set();
@@ -99,7 +100,7 @@ describe('provider backup failures', () => {
   });
 
   it('continues past a stalled backup to a later entry in the configured list', async () => {
-    const backups = buildBackupUrls(JSON.stringify([`${base}/stalled`, `${base}/backup`]), url => url, 'test');
+    const backups = providerBaseUrls({ backup_urls: JSON.stringify([`${base}/stalled`, `${base}/backup`]) });
     const result = await fetchWithBackups(`${base}/blocked`, backups, { timeout: 100 });
     expect(await result.response.text()).toBe('working-stream');
     expect(result.selectedUrl).toBe(`${base}/backup`);

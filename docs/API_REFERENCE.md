@@ -265,6 +265,11 @@ retesting/selection after connection changes.
 - `PUT /api/users/:userId/stalker-devices/:deviceId`
 - `DELETE /api/users/:userId/stalker-devices/:deviceId`
 
+The admin response from `GET /api/users` includes `has_client_password`.
+Use `plain_password` for client credentials and playlist links only when this
+flag is true. When false, the field contains the compatibility placeholder
+`********`. A user can also have eight literal asterisks as their password.
+
 Stalker device create/update payloads accept an optional `parental_pin` containing
 4–8 digits. An empty or `null` value clears it. Device responses never contain
 the PIN or its encrypted value and expose only `parental_pin_configured`.
@@ -304,10 +309,39 @@ initial body data within 15 seconds also advance to the next address. This check
 preserves every media byte and does not limit a stream after data starts arriving.
 A caller cancellation stops further attempts. The same credentials
 and stream IDs are used at each address; the selected backup does not replace the
-saved primary URL. This is playback failover, not timed rotation or a post-sync
-URL change; catalog synchronization still uses the primary URL. A nonempty body
-ends this fallback; invalid media or failures after initial data do not try the
-next address.
+saved primary URL. Once the first media bytes arrive, playback errors do not
+trigger another attempt.
+
+Catalog sync also starts with the primary URL. If a request fails or its
+response is invalid, Manager tries the configured alternatives in order. Each
+Xtream list and its categories must come from the same address. A valid empty
+list can be a complete snapshot. A working address is tried first for the
+remaining sections in that run. Direct playlist links with a query or fragment
+are fetched intact. Manager skips these links when building Xtream requests
+and automatic XMLTV URLs. If the primary address is such a link, the first
+eligible backup supplies the panel base. Only configure addresses trusted
+with the same account.
+When an M3U mirror changes just the media host, Manager can keep the primary
+channel ID and use the actual media URL. Exact entries take precedence when
+both URLs appear. Only the primary playlist can remove missing entries or
+advance the empty-snapshot counters.
+
+For M3U live channels and movies, Manager proxies the playlist's media URL,
+including its query string and playback headers. The assigned provider's
+connection limit applies. A newly imported MP4 or MKV file uses the movie
+playback route even under `/series/`. Each such URL identifies one playable
+file and requires no episode lookup. A playlist mirror can supply a replacement
+media URL during synchronization. When a parser update changes the inferred type
+of an identical playlist URL, the existing channel keeps its original type
+and assignments. Xtream entries keep their account-based playback URLs even
+when the catalog also includes an `original_url`.
+
+Background episode downloads start after a complete Xtream sync when
+`sync_series_episodes` is enabled. A partial or failed sync and a direct M3U
+import do not start a batch. If a backup delivered the series section, accounts
+that also list that backup can use it for this batch with their own credentials.
+The primary address still identifies the cache.
+See [episode request limits](CONFIGURATION.md#background-episode-downloads).
 
 Deleting a provider removes dependent channel assignments, EPG mappings, stream
 stats, sync data, category mappings, and provider icon cache entries before the
@@ -408,7 +442,14 @@ internal channel ID. It cannot inherit the old channel's assignments or grants.
 `POST /api/providers/bulk-url` is admin-only. It replaces matching provider
 base URLs across all users, for example `from_url: "http://provider1.com"` to
 `to_url: "http://provider2.com"`. Default provider EPG URLs under
-`/xmltv.php` are moved to the new base URL; custom EPG URLs stay unchanged.
+`/xmltv.php` move to the new base URL. Custom EPG URLs stay unchanged.
+
+Use this operation only to confirm that the same provider moved and retained
+its series and episode IDs. It transfers cached episodes, refresh state and
+playback aliases for affected series in the same transaction. An existing
+destination series takes precedence as a whole, including an empty snapshot.
+Accounts still using the old source retain their cache. Editing one provider
+or temporarily using a backup does not transfer series between sources.
 
 Provider create/update payloads accept an optional `timeshift_timezone` IANA
 name (for example `Europe/Berlin` or `UTC`). Empty or null uses the server
@@ -643,6 +684,12 @@ checks permissions before reading the multipart upload. It expects a `file`
 field and a `password` field. An unexpected file field returns HTTP `400`
 with `{"error":"Unexpected field"}`.
 
+The encrypted file may be up to 50 MiB and the uncompressed UTF-8 JSON up
+to 200 MiB. If either limit would be exceeded, export returns HTTP `413`
+with a JSON `error` explaining which limit was reached. No attachment is sent.
+See [backup portability](CONFIGURATION.md#backup-portability) for details
+on restoring OTP secrets and passwords for client links.
+
 A full export includes providers without an owner, even on a system with no
 regular users. A single-user export only includes that user's providers.
 Import preserves an explicitly unowned provider and rechecks assignment
@@ -655,8 +702,8 @@ without the optional `epg_channel_mappings` field. The destination resolves the
 stored guide IDs against its own EPG catalog.
 
 Sync configs accept an optional `sync_series_episodes` flag (default `1`).
-When enabled, each provider sync also fetches series episodes via
-`get_series_info` in the background (incremental, gated by each series'
+When enabled, a complete Xtream sync can start a background batch of
+`get_series_info` requests (incremental, gated by each series'
 `last_modified`) so `get.php` playlists can list every episode. Episode data
 is stored once per upstream panel (keyed by the normalized provider URL):
 provider entries that point at the same panel with different credentials

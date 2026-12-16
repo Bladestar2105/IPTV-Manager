@@ -30,6 +30,7 @@ import epgDb from '../src/database/epgDb.js';
 import { encrypt } from '../src/utils/crypto.js';
 import { fetchSafe } from '../src/utils/network.js';
 import { tokenCache } from '../src/services/authService.js';
+import { syncSeriesEpisode } from '../src/services/seriesSyncService.js';
 
 describe('series across two upstream DNS panels', () => {
   const credentials = { username: 'multi-dns-user', password: 'multi-dns-pass' };
@@ -96,6 +97,33 @@ describe('series across two upstream DNS panels', () => {
     fs.rmSync(TEST_DB_DIR, { recursive: true, force: true });
   });
 
+  it.each(['provider move', 'backup change', 'hidden assignment'])('discards an in-flight series response after a %s', async change => {
+    const seriesId = assignments[0];
+    const setUrl = db.prepare("UPDATE providers SET url = ? WHERE name = 'first'");
+    const setHidden = db.prepare('UPDATE user_channels SET is_hidden = ? WHERE id = ?');
+    fetchSafe.mockClear().mockImplementationOnce(async () => {
+      if (change === 'provider move') setUrl.run('https://moved.fixture.invalid');
+      else if (change === 'backup change') db.prepare("UPDATE providers SET backup_urls = '[]' WHERE name = 'first'").run();
+      else setHidden.run(1, seriesId);
+      return new Response(JSON.stringify({ episodes: { 1: [{ id: 456 }] } }));
+    });
+
+    try {
+      const response = await request(app).get('/player_api.php').query({
+        ...credentials, action: 'get_series_info', series_id: seriesId,
+      });
+      expect(fetchSafe).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({});
+      expect(db.prepare('SELECT 1 FROM provider_series_episodes WHERE remote_episode_id = 456').get()).toBeUndefined();
+      expect(db.prepare('SELECT 1 FROM series_episode_aliases WHERE remote_episode_id = 456').get()).toBeUndefined();
+    } finally {
+      setUrl.run('https://first.fixture.invalid');
+      db.prepare("UPDATE providers SET backup_urls = NULL WHERE name = 'first'").run();
+      setHidden.run(0, seriesId);
+    }
+  });
+
   it('keeps colliding episode IDs on their authorized panel without upstream direct-source bypasses', async () => {
     const episodes = [];
     for (const seriesId of assignments) {
@@ -122,5 +150,25 @@ describe('series across two upstream DNS panels', () => {
       expect(episode.direct_source).toBe('');
     }
     expect(db.prepare('SELECT COUNT(*) AS count FROM provider_series_episodes').get().count).toBe(2);
+  });
+
+  it('uses the panel backup for metadata and playback while keeping the playlist source key', async () => {
+    const playlist = 'https://playlist.fixture.invalid/list?token=private';
+    const panel = 'https://second.fixture.invalid';
+    const setAddresses = db.prepare("UPDATE providers SET url = ?, backup_urls = ? WHERE name = 'second'");
+    setAddresses.run(playlist, JSON.stringify(['https://unused.fixture.invalid/#fragment', panel]));
+    fetchSafe.mockClear();
+    try {
+      const { id } = db.prepare("SELECT id FROM providers WHERE name = 'second'").get();
+      expect(await syncSeriesEpisode(id, 55)).toMatchObject({ synced: 1, episodes: 1 });
+      const info = await request(app).get('/player_api.php').query({
+        ...credentials, action: 'get_series_info', series_id: assignments[1],
+      }).expect(200);
+      const episode = info.body.episodes[1][0];
+      await request(app).get(`/series/${credentials.username}/${credentials.password}/${episode.id}.mkv`).expect(200);
+      expect(fetchSafe.mock.calls.map(([url]) => new URL(url).origin)).toEqual([panel, panel, panel]);
+      expect(db.prepare("SELECT remote_episode_id FROM provider_series_episodes WHERE source_key = 'https://playlist.fixture.invalid:443/list'").get())
+        .toEqual({ remote_episode_id: 123 });
+    } finally { setAddresses.run(panel, null); }
   });
 });

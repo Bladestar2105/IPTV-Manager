@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import bcrypt from 'bcrypt';
 
 const password = 'archive-password';
 const secret = 'JBSWY3DPEHPK3PXP';
@@ -93,4 +94,82 @@ it('refuses to export an enabled OTP secret that cannot be decrypted', async () 
   source.controller.exportData({ user: { is_admin: true }, body: { password }, query: {} }, res);
   expect(res.status).toHaveBeenCalledWith(500);
   expect(res.send).not.toHaveBeenCalled();
+});
+
+it('keeps client links usable across installation keys without changing the login hash', async () => {
+  const source = await installation('source', '11');
+  const clientPassword = 'client-&-password';
+  const hash = await bcrypt.hash(clientPassword, 4);
+  source.db.prepare('INSERT INTO users (username, password, plain_password) VALUES (?, ?, ?)')
+    .run('portable-user', hash, source.crypto.encrypt(clientPassword));
+  const res = response();
+  source.controller.exportData({ user: { is_admin: true }, body: { password }, query: {} }, res);
+  const archive = res.send.mock.calls[0][0];
+  const destination = await installation('destination', '22');
+  const imported = await importArchive(destination, archive);
+  expect(imported.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+  const user = destination.db.prepare("SELECT password, plain_password FROM users WHERE username='portable-user'").get();
+  expect(user.password).toBe(hash);
+  expect(destination.crypto.decrypt(user.plain_password)).toBe(clientPassword);
+  expect(source.crypto.decrypt(user.plain_password)).toBeNull();
+  const { authUser } = await import('../../src/services/authService.js');
+  expect(await authUser('portable-user', clientPassword)).toMatchObject({ username: 'portable-user' });
+  const { getUsers } = await import('../../src/controllers/userController.js');
+  const users = response();
+  getUsers({ user: { is_admin: true } }, users);
+  expect(users.json).toHaveBeenCalledWith([expect.objectContaining({
+    plain_password: clientPassword, has_client_password: true
+  })]);
+});
+
+it('recovers only usable legacy password copies and preserves existing users', async () => {
+  const source = await installation('source', '11');
+  const destination = await installation('destination', '22');
+  const clientPassword = '********';
+  const hash = await bcrypt.hash(clientPassword, 4);
+  destination.db.prepare("INSERT INTO users (username, password) VALUES ('existing', 'unchanged')").run();
+  const data = { version: 2, users: [
+    { id: 1, username: 'readable', password: hash, plain_password: destination.crypto.encrypt(clientPassword) },
+    { id: 2, username: 'foreign', password: hash, plain_password: source.crypto.encrypt(clientPassword) },
+    { id: 3, username: 'missing', password: hash },
+    { id: 4, username: 'existing', password: hash, plain_password: destination.crypto.encrypt(clientPassword) },
+    { id: 5, username: 'stale', password: hash, plain_password: destination.crypto.encrypt('different') }
+  ] };
+  const imported = await importArchive(destination, data);
+  expect(imported.status).not.toHaveBeenCalled();
+  const { getUsers } = await import('../../src/controllers/userController.js');
+  const users = response();
+  getUsers({ user: { is_admin: true } }, users);
+  const rows = users.json.mock.calls[0][0];
+  expect(rows).toHaveLength(5);
+  for (const row of rows) {
+    expect(row.has_client_password).toBe(row.username === 'readable');
+    expect(row.plain_password).toBe('********');
+    expect(row).not.toHaveProperty('password');
+  }
+  expect(destination.db.prepare("SELECT password FROM users WHERE username='existing'").get().password).toBe('unchanged');
+  expect(destination.db.prepare("SELECT password FROM users WHERE username='foreign'").get().password).toBe(hash);
+});
+
+it('rejects unknown copy formats and skips expensive or mismatched copies without changing the hash', async () => {
+  const destination = await installation('destination', '22');
+  const hash = await bcrypt.hash('correct-password', 4);
+  const data = { version: 2, client_password_encoding: 'unknown', users: [
+    { id: 1, username: 'mismatch', password: hash, plain_password: 'stale' },
+    { id: 2, username: 'expensive', password: hash.replace('$04$', '$31$'), plain_password: 'candidate' }
+  ] };
+  const rejected = await importArchive(destination, data);
+  expect(rejected.status).toHaveBeenCalledWith(400);
+  expect(destination.db.prepare('SELECT * FROM users').all()).toEqual([]);
+
+  const compare = vi.spyOn(bcrypt, 'compare').mockResolvedValue(false);
+  try {
+    const restored = await importArchive(destination, { ...data, client_password_encoding: 'plaintext-v1' });
+    expect(restored.status).not.toHaveBeenCalled();
+    expect(compare).toHaveBeenCalledExactlyOnceWith('stale', hash);
+    expect(destination.db.prepare('SELECT password, plain_password FROM users ORDER BY id').all())
+      .toEqual(data.users.map(user => ({ password: user.password, plain_password: null })));
+  } finally {
+    compare.mockRestore();
+  }
 });

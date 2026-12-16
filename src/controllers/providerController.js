@@ -2,6 +2,7 @@ import db from '../database/db.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { encrypt, decrypt } from '../utils/crypto.js';
 import { isSafeUrl, redactUrl, providerSourceKey } from '../utils/helpers.js';
+import { providerBaseUrls } from '../utils/providerUrls.js';
 import { enqueueMaintenanceJobs, listMaintenanceJobs } from '../services/maintenanceQueueService.js';
 import { performSync, checkProviderExpiry, deleteAllProviderChannels } from '../services/syncService.js';
 import { acquireProviderLock, describeLockConflict } from '../services/providerLockService.js';
@@ -17,18 +18,19 @@ export { getProviderChannels, getProviderCategories, importCategory, importCateg
 
 const normalizeProviderBaseUrl = (url) => String(url || '').trim().replace(/\/+$/, '');
 const isHttpUrl = (url) => /^https?:\/\//i.test(url);
-const replaceDefaultEpgProviderUrl = (epgUrl, fromBase, toBase) => {
-  const trimmed = String(epgUrl || '').trim();
+const replaceDefaultEpgProviderUrl = (provider, fromBase, toBase) => {
+  const trimmed = String(provider.epg_url || '').trim();
   const defaultPath = `${fromBase}/xmltv.php`;
   if (trimmed === defaultPath || trimmed.startsWith(`${defaultPath}?`)) {
-    return `${toBase}${trimmed.slice(fromBase.length)}`;
+    const [baseUrl] = providerBaseUrls({ url: toBase, backup_urls: provider.backup_urls });
+    return baseUrl ? `${baseUrl}${trimmed.slice(fromBase.length)}` : '';
   }
   return trimmed;
 };
 
-const fetchProviderDetails = async (url, username, password) => {
+const fetchProviderDetails = async (baseUrl, username, password) => {
+  if (!baseUrl) return null;
   try {
-    const baseUrl = url.trim().replace(/\/+$/, '');
     const apiUrl = `${baseUrl}/player_api.php?username=${encodeURIComponent(username.trim())}&password=${encodeURIComponent(password.trim())}`;
 
     const resp = await fetchSafe(apiUrl, { timeout: 10000 });
@@ -162,9 +164,9 @@ export const createProvider = async (req, res) => {
       }
     }
 
-    if (!finalEpgUrl) {
+    const [baseUrl] = providerBaseUrls({ url, backup_urls: processedBackupUrls });
+    if (!finalEpgUrl && baseUrl) {
       try {
-        const baseUrl = url.trim().replace(/\/+$/, '');
         const discoveredUrl = `${baseUrl}/xmltv.php?username=${encodeURIComponent(username.trim())}&password=${encodeURIComponent(password.trim())}`;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 5000);
@@ -187,7 +189,7 @@ export const createProvider = async (req, res) => {
     } else {
         // Only auto-fetch if the field was left empty
         finalMaxConnections = 0;
-        const fetchedLimit = await fetchProviderDetails(url, username, password);
+        const fetchedLimit = await fetchProviderDetails(baseUrl, username, password);
         if (fetchedLimit !== null) {
             finalMaxConnections = fetchedLimit;
         }
@@ -305,9 +307,9 @@ export const updateProvider = async (req, res) => {
     }
 
     let finalEpgUrl = (epg_url || '').trim();
-    if (!finalEpgUrl) {
+    const [baseUrl] = providerBaseUrls({ url, backup_urls: processedBackupUrls });
+    if (!finalEpgUrl && baseUrl) {
        try {
-        const baseUrl = url.trim().replace(/\/+$/, '');
         const pwdToUse = password.trim() === '********' ? decrypt(existing.password) : password.trim();
         const usrToUse = username.trim();
         const discoveredUrl = `${baseUrl}/xmltv.php?username=${encodeURIComponent(usrToUse)}&password=${encodeURIComponent(pwdToUse)}`;
@@ -322,7 +324,7 @@ export const updateProvider = async (req, res) => {
 
     // An absent or zero override allows refreshing the limit from the provider.
     if ((!max_connections || Number(max_connections) === 0) && pwdForFetch) {
-        const fetchedLimit = await fetchProviderDetails(url, username, pwdForFetch);
+        const fetchedLimit = await fetchProviderDetails(baseUrl, username, pwdForFetch);
         if (fetchedLimit !== null) {
             finalMaxConnections = fetchedLimit;
         }
@@ -445,6 +447,52 @@ export const updateProvider = async (req, res) => {
   }
 };
 
+// Only the confirmed bulk address change identifies the two panels as the
+// same source. An ordinary provider edit may switch to a different catalog.
+function moveSeriesCache(fromKey, toKey, providerIds, keepSource) {
+  if (!providerIds.length || fromKey === toKey) return;
+  const placeholders = providerIds.map(() => '?').join(',');
+
+  // Freeze the IDs before writing either table. A destination snapshot wins
+  // as a whole, including an empty sync or episodes fetched on demand.
+  db.exec('CREATE TEMP TABLE moving_series (series_id INTEGER PRIMARY KEY)');
+  db.prepare(`
+    INSERT OR IGNORE INTO moving_series
+    SELECT pc.remote_stream_id FROM provider_channels pc
+    WHERE pc.provider_id IN (${placeholders}) AND pc.stream_type = 'series'
+      AND NOT EXISTS (
+        SELECT 1 FROM provider_series_state WHERE source_key = ? AND series_remote_id = pc.remote_stream_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM provider_series_episodes WHERE source_key = ? AND series_remote_id = pc.remote_stream_id
+      )
+  `).run(...providerIds, toKey, toKey);
+
+  for (const [table, columns] of [
+    ['provider_series_episodes', 'series_remote_id, remote_episode_id, season, episode_num, title, container_extension, logo, added'],
+    ['provider_series_state', 'series_remote_id, last_modified, synced_at']
+  ]) {
+    const transfer = keepSource
+      ? `INSERT INTO ${table} (source_key, ${columns}) SELECT ?, ${columns} FROM ${table}`
+      : `UPDATE ${table} SET source_key = ?`;
+    db.prepare(`${transfer} WHERE source_key = ? AND series_remote_id IN (SELECT series_id FROM moving_series)`)
+      .run(toKey, fromKey);
+    if (!keepSource) db.prepare(`DELETE FROM ${table} WHERE source_key = ?`).run(fromKey);
+  }
+  db.exec('DROP TABLE temp.moving_series');
+
+  // Aliases belong to assignments, even when two accounts share a cache.
+  // A pre-existing alias for the destination keeps its public ID.
+  db.prepare(`
+    UPDATE OR IGNORE series_episode_aliases SET source_key = ?
+    WHERE source_key = ? AND (user_channel_id, series_remote_id) IN (
+      SELECT uc.id, pc.remote_stream_id
+      FROM provider_channels pc JOIN user_channels uc ON uc.provider_channel_id = pc.id
+      WHERE pc.provider_id IN (${placeholders}) AND pc.stream_type = 'series'
+    )
+  `).run(toKey, fromKey, ...providerIds);
+}
+
 export const bulkUpdateProviderUrls = async (req, res) => {
   try {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
@@ -461,25 +509,28 @@ export const bulkUpdateProviderUrls = async (req, res) => {
       return res.status(400).json({error: 'invalid_url', message: 'Provider URL is unsafe (blocked)'});
     }
 
-    const providers = db.prepare('SELECT id, url, epg_url FROM providers').all();
-    const matches = providers.filter(p => normalizeProviderBaseUrl(p.url) === fromBase);
-    const update = db.prepare('UPDATE providers SET url = ?, epg_url = ? WHERE id = ?');
-
-    immediateTransaction(db, () => {
+    const updated = immediateTransaction(db, () => {
+      const providers = db.prepare('SELECT id, url, epg_url, backup_urls FROM providers').all();
+      const matches = providers.filter(p => normalizeProviderBaseUrl(p.url) === fromBase);
+      const fromKey = providerSourceKey(fromBase);
+      const keepSource = providers.some(p =>
+        normalizeProviderBaseUrl(p.url) !== fromBase && providerSourceKey(p.url) === fromKey);
+      const update = db.prepare('UPDATE providers SET url = ?, epg_url = ? WHERE id = ?');
       for (const provider of matches) {
-        update.run(toBase, replaceDefaultEpgProviderUrl(provider.epg_url, fromBase, toBase), provider.id);
+        update.run(toBase, replaceDefaultEpgProviderUrl(provider, fromBase, toBase), provider.id);
       }
+      moveSeriesCache(fromKey, providerSourceKey(toBase), matches.map(p => p.id), keepSource);
+      db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(
+        req.ip,
+        'provider_url_bulk_update',
+        `User ${req.user.username} changed provider URLs from ${redactUrl(fromBase)} to ${redactUrl(toBase)} (${matches.length})`,
+        Math.floor(Date.now() / 1000)
+      );
+      return matches.length;
     })();
-
-    db.prepare('INSERT INTO security_logs (ip, action, details, timestamp) VALUES (?, ?, ?, ?)').run(
-      req.ip,
-      'provider_url_bulk_update',
-      `User ${req.user.username} changed provider URLs from ${redactUrl(fromBase)} to ${redactUrl(toBase)} (${matches.length})`,
-      Math.floor(Date.now() / 1000)
-    );
     clearChannelsCache();
 
-    res.json({ success: true, updated: matches.length });
+    res.json({ success: true, updated });
   } catch (e) {
     res.status(500).json({error: e.message});
   }

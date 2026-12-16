@@ -30,15 +30,21 @@ vi.mock('../../src/utils/crypto.js', () => ({
   decrypt: value => value,
 }));
 
+vi.mock('../../src/utils/helpers.js', async importOriginal => ({
+  ...await importOriginal(),
+  isSafeUrl: () => true
+}));
+
 import db, { initDb } from '../../src/database/db.js';
 import { initEpgDb } from '../../src/database/epgDb.js';
 import { deleteUserCategory } from '../../src/controllers/channelController.js';
-import { deleteProvider } from '../../src/controllers/providerController.js';
+import { bulkUpdateProviderUrls, deleteProvider } from '../../src/controllers/providerController.js';
+import { getSeriesEpisode } from '../../src/controllers/streamControllerHelpers.js';
 import { deleteUser } from '../../src/controllers/userController.js';
 
 const response = () => ({ status: vi.fn().mockReturnThis(), json: vi.fn() });
 
-describe('series episode alias cascading cleanup', () => {
+describe('series episode aliases and provider changes', () => {
   beforeAll(() => { initDb(true); initEpgDb(); });
 
   beforeEach(() => {
@@ -60,12 +66,12 @@ describe('series episode alias cascading cleanup', () => {
     fs.rmSync(TEST_DB_DIR, { recursive: true, force: true });
   });
 
-  const createFixture = () => {
-    const userId = db.prepare("INSERT INTO users (username, password) VALUES ('owner', 'password')").run().lastInsertRowid;
+  const createFixture = (url = 'http://panel.test') => {
+    const userId = db.prepare("INSERT INTO users (username, password) VALUES (?, 'password')").run(url).lastInsertRowid;
     const providerId = db.prepare(`
       INSERT INTO providers (name, url, username, password, user_id)
-      VALUES ('Provider', 'http://panel.test', 'provider-user', 'provider-pass', ?)
-    `).run(userId).lastInsertRowid;
+      VALUES ('Provider', ?, 'provider-user', 'provider-pass', ?)
+    `).run(url, userId).lastInsertRowid;
     const providerChannelId = db.prepare(`
       INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type)
       VALUES (?, 55, 'Series', 'series')
@@ -85,6 +91,106 @@ describe('series episode alias cascading cleanup', () => {
   };
 
   const aliasCount = () => db.prepare('SELECT COUNT(*) AS count FROM series_episode_aliases').get().count;
+
+  const oldKey = 'http://panel.test:80';
+  const newKey = 'https://new.test:443/panel';
+  const move = async (from = 'http://panel.test/', to = 'https://NEW.test/panel/') => {
+    const res = response();
+    await bulkUpdateProviderUrls({
+      user: { is_admin: true, username: 'admin' }, ip: '127.0.0.1',
+      body: { from_url: from, to_url: to }
+    }, res);
+    return res;
+  };
+  const seedCache = () => {
+    db.prepare(`INSERT INTO provider_series_episodes
+      (source_key, series_remote_id, remote_episode_id, title) VALUES (?, 55, 77, 'Original')`).run(oldKey);
+    db.prepare("INSERT INTO provider_series_state VALUES (?, 55, 'v1', 1234)").run(oldKey);
+  };
+
+  it('keeps published episode IDs and sync state after a confirmed provider move', async () => {
+    const { userId, aliasId } = createFixture();
+    seedCache();
+    const res = await move();
+    expect(res.json).toHaveBeenCalledWith({ success: true, updated: 1 });
+    expect(getSeriesEpisode(aliasId, userId)).toMatchObject({
+      episode_source_key: newKey, url: 'https://NEW.test/panel', title: 'Original'
+    });
+    expect(db.prepare('SELECT source_key FROM provider_series_episodes').all()).toEqual([{ source_key: newKey }]);
+    expect(db.prepare('SELECT * FROM provider_series_state').all()).toEqual([
+      { source_key: newKey, series_remote_id: 55, last_modified: 'v1', synced_at: 1234 }
+    ]);
+  });
+
+  it('retains the original cache and aliases for unmatched accounts on the same panel', async () => {
+    const moved = createFixture();
+    const sibling = createFixture('http://PANEL.test:80/');
+    seedCache();
+    db.prepare(`INSERT INTO provider_series_episodes
+      (source_key, series_remote_id, remote_episode_id) VALUES (?, 55, 78)`).run(oldKey);
+    db.prepare("INSERT INTO provider_series_state VALUES (?, 99, 'other', 5678)").run(oldKey);
+    const res = await move();
+    expect(res.json).toHaveBeenCalledWith({ success: true, updated: 1 });
+    expect(getSeriesEpisode(moved.aliasId, moved.userId)?.episode_source_key).toBe(newKey);
+    expect(getSeriesEpisode(sibling.aliasId, sibling.userId)?.episode_source_key).toBe(oldKey);
+    expect(getSeriesEpisode(moved.aliasId, sibling.userId)).toBeNull();
+    const episodes = db.prepare('SELECT remote_episode_id FROM provider_series_episodes WHERE source_key = ? ORDER BY 1').pluck();
+    expect(episodes.all(oldKey)).toEqual([77, 78]);
+    expect(episodes.all(newKey)).toEqual([77, 78]);
+    const states = db.prepare('SELECT series_remote_id FROM provider_series_state WHERE source_key = ? ORDER BY 1').pluck();
+    expect(states.all(oldKey)).toEqual([55, 99]);
+    expect(states.all(newKey)).toEqual([55]);
+  });
+
+  it('respects a published destination alias if an assignment returns to a previous URL', async () => {
+    const { userId, userChannelId } = createFixture();
+    seedCache();
+    const alias = db.prepare(`INSERT INTO series_episode_aliases
+      (user_channel_id, source_key, series_remote_id, remote_episode_id) VALUES (?, ?, 55, 77)`)
+      .run(userChannelId, newKey).lastInsertRowid;
+    expect((await move()).json).toHaveBeenCalledWith({ success: true, updated: 1 });
+    expect(getSeriesEpisode(alias, userId)?.episode_source_key).toBe(newKey);
+  });
+
+  it.each(['episodes', 'empty state'])('preserves destination %s without mixing series snapshots', async kind => {
+    createFixture();
+    seedCache();
+    if (kind === 'episodes') {
+      db.prepare(`INSERT INTO provider_series_episodes
+        (source_key, series_remote_id, remote_episode_id, title) VALUES (?, 55, 88, 'Destination')`).run(newKey);
+    } else {
+      db.prepare("INSERT INTO provider_series_state VALUES (?, 55, 'v2', 5678)").run(newKey);
+    }
+    const res = await move();
+    expect(res.json).toHaveBeenCalledWith({ success: true, updated: 1 });
+    expect(db.prepare('SELECT title FROM provider_series_episodes').pluck().all())
+      .toEqual(kind === 'episodes' ? ['Destination'] : []);
+    expect(db.prepare('SELECT last_modified FROM provider_series_state').pluck().all())
+      .toEqual(kind === 'episodes' ? [] : ['v2']);
+  });
+
+  it('leaves the cache alone for unmatched and equivalent provider URLs', async () => {
+    const { userId, aliasId } = createFixture();
+    seedCache();
+    expect((await move('http://PANEL.test')).json).toHaveBeenCalledWith({ success: true, updated: 0 });
+    expect((await move(undefined, 'http://panel.test:80')).json).toHaveBeenCalledWith({ success: true, updated: 1 });
+    expect(getSeriesEpisode(aliasId, userId)?.episode_source_key).toBe(oldKey);
+    expect(db.prepare('SELECT source_key FROM provider_series_state').pluck().all()).toEqual([oldKey]);
+  });
+
+  it('rolls back the provider move and both snapshots when alias migration fails', async () => {
+    const { userId, aliasId } = createFixture();
+    seedCache();
+    db.exec(`CREATE TRIGGER reject_move BEFORE UPDATE ON series_episode_aliases
+      BEGIN SELECT RAISE(ABORT, 'test'); END`);
+    try {
+      expect((await move()).status).toHaveBeenCalledWith(500);
+      expect(getSeriesEpisode(aliasId, userId)?.episode_source_key).toBe(oldKey);
+      expect(db.prepare('SELECT source_key FROM provider_series_state').pluck().all()).toEqual([oldKey]);
+    } finally {
+      db.exec('DROP TRIGGER reject_move');
+    }
+  });
 
   it('removes aliases when an assignment is permanently deleted', () => {
     const fixture = createFixture();

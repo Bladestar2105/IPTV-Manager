@@ -67,6 +67,12 @@ does not enable this attribute.
 | Operations | Use multiple workers, run EPG mapping in worker threads and optionally track active streams across instances with Redis. |
 | [Experimental AI](docs/AI_INTEGRATION.md) | Review duplicates, organize lists and match guide data through an API or a personal ChatGPT connection. AI is off by default. Preview and confirm edits before applying them. |
 
+Catalog sync can use **Backup URLs** for the same provider account.
+For a permanent address change, confirm **Bulk Provider URL Update** only
+when the catalog and episode IDs remain the same. This preserves cached
+series. Large libraries fill over several syncs according to the
+[background episode limits](docs/CONFIGURATION.md#background-episode-downloads).
+
 The interface supports English, German, French and Greek. Basic region locking
 uses the bundled database. To refresh it, add a [MaxMind license key](https://support.maxmind.com/hc/en-us/articles/4407111582235-Generate-a-License-Key)
 in **Security**. Manager checks for changed data at startup.
