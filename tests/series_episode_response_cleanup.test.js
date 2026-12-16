@@ -1,3 +1,4 @@
+import { migrateSeriesEpisodes } from '../src/database/migrationCatalog.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import http from 'node:http';
@@ -17,17 +18,12 @@ const { clearProviderLocks } = await import('../src/services/providerLockService
 memDb.exec(`
   CREATE TABLE providers (id INTEGER PRIMARY KEY, name TEXT, url TEXT, username TEXT, password TEXT);
   CREATE TABLE provider_channels (provider_id INTEGER, remote_stream_id INTEGER, stream_type TEXT, metadata TEXT);
-  CREATE TABLE provider_series_episodes (
-    source_key TEXT, series_remote_id INTEGER, remote_episode_id INTEGER,
-    season INTEGER, episode_num INTEGER, title TEXT, container_extension TEXT, logo TEXT, added TEXT,
-    PRIMARY KEY (source_key, series_remote_id, remote_episode_id)
-  );
-  CREATE TABLE provider_series_state (
-    source_key TEXT, series_remote_id INTEGER, last_modified TEXT, synced_at INTEGER,
-    PRIMARY KEY (source_key, series_remote_id)
-  );
+  CREATE TABLE user_channels (id INTEGER PRIMARY KEY);
+  CREATE TABLE sync_configs (provider_id INTEGER UNIQUE);
+  CREATE TABLE sync_logs (id INTEGER PRIMARY KEY, provider_id INTEGER, status TEXT);
   INSERT INTO provider_channels VALUES (1, 555, 'series', '{}');
 `);
+migrateSeriesEpisodes(memDb);
 
 let server;
 const sockets = new Set();

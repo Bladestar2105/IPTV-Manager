@@ -592,10 +592,36 @@ function togglePasswordVisibility(inputId, btn) {
     btn.title = label;
 }
 
+function renderXtreamCredentials(u) {
+    // Older servers use eight asterisks for a missing password without a separate flag.
+    const pass = u.plain_password;
+    const available = !!pass && (u.has_client_password ?? pass !== '********');
+    const baseUrl = window.location.origin;
+    const query = available ? `username=${encodeURIComponent(u.username)}&password=${encodeURIComponent(pass)}` : '';
+    document.getElementById('xtream-url').value = baseUrl;
+    document.getElementById('xtream-user').value = u.username;
+    const input = document.getElementById('xtream-pass');
+    if (input.type === 'text') {
+        togglePasswordVisibility(input.id, document.querySelector('[data-toggle-password="xtream-pass"]'));
+    }
+    input.value = available ? pass : '';
+    document.getElementById('epg-url').value = available ? `${baseUrl}/xmltv.php?${query}` : '';
+    document.getElementById('m3u-link').value = available ? `${baseUrl}/get.php?${query}&type=m3u_plus&output=ts` : '';
+    document.querySelectorAll('#tab-xtream fieldset').forEach(group => { group.disabled = !available; });
+
+    const notice = document.getElementById('xtream-password-unavailable');
+    notice.hidden = available;
+    if (!available) {
+        notice.dataset.i18n = currentUser.is_admin ? 'clientPasswordUnavailable' : 'clientPasswordSelf';
+        notice.textContent = t(notice.dataset.i18n);
+    }
+}
+
 function copyAllXtreamCredentials(btnElement) {
     const url = document.getElementById('xtream-url').value;
     const user = document.getElementById('xtream-user').value;
     const pass = document.getElementById('xtream-pass').value;
+    if (!pass) return;
     const epg = document.getElementById('epg-url').value;
     const m3u = document.getElementById('m3u-link').value;
 
@@ -793,23 +819,7 @@ function renderUserDetails(u) {
         shareBtn.onclick = openShareModal;
     }
 
-    const baseUrl = window.location.origin;
-    const pass = u.plain_password || '********';
-
-    const elUrl = document.getElementById('xtream-url');
-    if(elUrl) elUrl.value = baseUrl;
-    const elUser = document.getElementById('xtream-user');
-    if(elUser) elUser.value = u.username;
-    const elPass = document.getElementById('xtream-pass');
-    if(elPass) elPass.value = pass;
-    const elEpg = document.getElementById('epg-url');
-    if(elEpg) elEpg.value = `${baseUrl}/xmltv.php?username=${encodeURIComponent(u.username)}&password=${encodeURIComponent(pass)}`;
-
-    // Update M3U Link
-    const m3uLinkEl = document.getElementById('m3u-link');
-    if (m3uLinkEl) {
-        m3uLinkEl.value = `${baseUrl}/get.php?username=${encodeURIComponent(u.username)}&password=${encodeURIComponent(pass)}&type=m3u_plus&output=ts`;
-    }
+    renderXtreamCredentials(u);
 
     // Update HDHomeRun Tab
     const hdhrEnabledSection = document.getElementById('hdhr-enabled-section');
@@ -835,7 +845,7 @@ function renderUserDetails(u) {
     const canManageStalker = !!(currentUser && currentUser.is_admin);
     if (stalkerTab) stalkerTab.classList.toggle('d-none', !canManageStalker);
     const stalkerPortalUrl = document.getElementById('stalker-portal-url');
-    if (stalkerPortalUrl) stalkerPortalUrl.value = `${baseUrl}/stalker_portal/c/`;
+    if (stalkerPortalUrl) stalkerPortalUrl.value = `${window.location.origin}/stalker_portal/c/`;
     if (canManageStalker) loadStalkerDevices(u.id);
 
     loadUserCategories();
@@ -904,6 +914,7 @@ async function loadUsers() {
     
     if (selectedUserId === u.id) {
         li.classList.add('active');
+        renderXtreamCredentials(u);
     }
 
     const span = document.createElement('span');
@@ -3237,17 +3248,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Seite übersetzen
   translatePage();
-  
-  document.getElementById('xtream-url').value = window.location.origin;
-  document.getElementById('xtream-user').value = '-';
-  document.getElementById('xtream-pass').value = t('passwordPlaceholder');
-  document.getElementById('epg-url').value = window.location.origin + '/xmltv.php?username=<USER>&password=<PASS>';
-
-  const m3uLinkEl = document.getElementById('m3u-link');
-  if (m3uLinkEl) {
-      const baseUrl = window.location.origin;
-      m3uLinkEl.value = `${baseUrl}/get.php?username=DUMMY&password=DUMMY&type=m3u_plus&output=ts`;
-  }
   
   const importBtn = document.getElementById('import-categories-btn');
   if (importBtn) {

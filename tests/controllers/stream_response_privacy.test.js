@@ -26,7 +26,7 @@ vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
   ...(await original()),
   getChannel: () => ({ user_channel_id: 1, stream_type: 'movie', provider_id: 3, provider_url: 'https://provider.example', provider_user: 'u', provider_pass: 'p', remote_stream_id: 99, name: 'Channel', mime_type: 'mp4' }),
   getSeriesEpisode: () => ({ id: 3, url: 'https://provider.example', username: 'u', password: 'p', user_channel_id: 1, remote_episode_id: 99, series_name: 'Series', container_extension: 'mp4' }),
-  buildStreamHeaders: () => ({ headers: {}, meta: {} }), buildBackupUrls: () => [],
+  buildStreamHeaders: () => ({ headers: {}, meta: {} }),
   reserveChannelSession: async () => true,
   reserveProviderSession: async (_id, _user, provider) => provider,
   shareGuestAllowed: () => true, recordStreamStat: vi.fn(), createSafeCleanup: () => vi.fn(),

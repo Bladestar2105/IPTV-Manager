@@ -93,9 +93,12 @@ class M3uParser {
         this.currentChannel.metadata = metadata;
         this.currentChannel.category_id = this.currentChannel.group ? this.categories.get(this.currentChannel.group).category_id : 0;
 
-        if (line.includes('.mpd')) this.currentChannel.stream_type = 'live';
-        else if (line.includes('/movie/') || line.endsWith('.mp4') || line.endsWith('.mkv')) this.currentChannel.stream_type = 'movie';
-        else if (line.includes('/series/')) this.currentChannel.stream_type = 'series';
+        const path = line.split(/[?#]/, 1)[0];
+        const extension = /\.(mpd|mp4|mkv)$/i.exec(path)?.[1].toLowerCase();
+        if (extension) this.currentChannel.container_extension = extension;
+        if (extension === 'mpd') this.currentChannel.stream_type = 'live';
+        else if (path.includes('/series/')) this.currentChannel.stream_type = 'series';
+        else if (path.includes('/movie/') || extension === 'mp4' || extension === 'mkv') this.currentChannel.stream_type = 'movie';
         else this.currentChannel.stream_type = 'live';
 
         this.channels.push(this.currentChannel);

@@ -345,6 +345,7 @@
 
                     <!-- Xtream Codes Tab -->
                     <div class="tab-pane fade" id="tab-xtream" role="tabpanel" aria-labelledby="tab-xtream-btn">
+                       <div id="xtream-password-unavailable" class="alert alert-info small" role="status" hidden></div>
                        <div class="mb-2">
                           <label class="form-label small fw-bold" data-i18n="url" for="xtream-url">URL</label>
                           <div class="input-group input-group-sm">
@@ -361,33 +362,35 @@
                                 <button class="btn btn-outline-secondary" data-copy-target="xtream-user" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                              </div>
                           </div>
-                          <div class="col-md-6">
+                          <fieldset class="col-md-6" disabled>
                              <label class="form-label small fw-bold" data-i18n="password" for="xtream-pass">Password</label>
                              <div class="input-group input-group-sm">
                                 <input type="password" class="form-control" id="xtream-pass" readonly>
                                 <button class="btn btn-outline-secondary" type="button" data-toggle-password="xtream-pass" data-i18n-label="show_password" data-i18n-title="show_password"><i class="bi bi-eye" aria-hidden="true"></i></button>
                                 <button class="btn btn-outline-secondary" data-copy-target="xtream-pass" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                              </div>
-                          </div>
+                          </fieldset>
                        </div>
 
-                       <div class="mb-2">
-                          <label class="form-label small fw-bold" data-i18n="epgUrlLabel" for="epg-url">EPG URL</label>
-                          <div class="input-group input-group-sm">
-                             <input type="text" class="form-control" id="epg-url" readonly>
-                             <button class="btn btn-outline-secondary" data-copy-target="epg-url" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                       <fieldset disabled>
+                          <div class="mb-2">
+                             <label class="form-label small fw-bold" data-i18n="epgUrlLabel" for="epg-url">EPG URL</label>
+                             <div class="input-group input-group-sm">
+                                <input type="text" class="form-control" id="epg-url" readonly>
+                                <button class="btn btn-outline-secondary" data-copy-target="epg-url" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                             </div>
                           </div>
-                       </div>
 
-                       <div class="mb-3">
-                          <label class="form-label small fw-bold" data-i18n="m3uLink" for="m3u-link">M3U Link</label>
-                          <div class="input-group input-group-sm">
-                             <input type="text" class="form-control" id="m3u-link" readonly>
-                             <button class="btn btn-outline-secondary" data-copy-target="m3u-link" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                          <div class="mb-3">
+                             <label class="form-label small fw-bold" data-i18n="m3uLink" for="m3u-link">M3U Link</label>
+                             <div class="input-group input-group-sm">
+                                <input type="text" class="form-control" id="m3u-link" readonly>
+                                <button class="btn btn-outline-secondary" data-copy-target="m3u-link" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                             </div>
                           </div>
-                       </div>
 
-                       <button class="btn btn-primary w-100" data-action="action-copy-all-xtream" data-i18n="copyAll">Copy All Credentials</button>
+                          <button class="btn btn-primary w-100" data-action="action-copy-all-xtream" data-i18n="copyAll">Copy All Credentials</button>
+                       </fieldset>
                     </div>
 
                     <!-- HDHomeRun Tab -->

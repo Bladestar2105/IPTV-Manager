@@ -54,14 +54,14 @@ function routeFetch(routes) {
 }
 
 describe('sync status reporting', () => {
-  let performSync;
+  let performSync, syncSeriesEpisodes;
   let calculateRetrySync;
   let finishSyncRun;
   let acquireProviderLock;
   let clearProviderLocks;
 
   beforeAll(async () => {
-    ({ performSync, calculateRetrySync, finishSyncRun } = await import('../src/services/syncService.js'));
+    ({ performSync, syncSeriesEpisodes, calculateRetrySync, finishSyncRun } = await import('../src/services/syncService.js'));
     ({ acquireProviderLock, clearProviderLocks } = await import('../src/services/providerLockService.js'));
     memDb.pragma('foreign_keys = ON');
     memDb.exec(`
@@ -70,7 +70,7 @@ describe('sync status reporting', () => {
       CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
       CREATE TABLE providers (
         id INTEGER PRIMARY KEY, name TEXT, url TEXT, username TEXT, password TEXT,
-        expiry_date INTEGER, user_id INTEGER
+        expiry_date INTEGER, user_id INTEGER, backup_urls TEXT
       );
       CREATE TABLE sync_configs (
         id INTEGER PRIMARY KEY, provider_id INTEGER, user_id INTEGER, enabled INTEGER,
@@ -150,6 +150,39 @@ describe('sync status reporting', () => {
 
   const logs = () => memDb.prepare('SELECT * FROM sync_logs ORDER BY id').all();
   const config = () => memDb.prepare('SELECT * FROM sync_configs WHERE id = 1').get();
+
+  it.each(['error', 'partial', 'playlist', 'disabled', 'success'])(
+    'starts background episodes only after a complete enabled Xtream sync (%s)', async mode => {
+      if (mode !== 'disabled') memDb.exec('UPDATE sync_configs SET sync_series_episodes = 1');
+      if (mode === 'playlist') {
+        await syncPlaylist(series);
+      } else {
+        routeFetch(mode === 'error' ? {} : {
+          get_live_streams: [{ stream_id: 101, name: 'News' }], get_live_categories: [],
+          get_vod_streams: [], get_vod_categories: mode === 'partial' ? undefined : [],
+          get_series: [{ series_id: 5, name: 'Show' }], get_series_categories: [],
+        });
+        const result = await performSync(7, 1, { mode: 'manual', actor });
+        expect(result.status).toBe(['error', 'partial'].includes(mode) ? mode : 'success');
+      }
+      expect(syncSeriesEpisodes).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+    });
+
+  it('passes the working series endpoint to the episode run without promoting it', async () => {
+    memDb.exec(`UPDATE sync_configs SET sync_series_episodes = 1;
+      UPDATE providers SET backup_urls = '["https://backup.example/alt/"]'`);
+    fetchSafe.mockImplementation(async url => {
+      if (!url.startsWith('https://backup.example/alt/')) throw aborted();
+      const action = new URL(url).searchParams.get('action');
+      return jsonResponse({
+        get_live_streams: [{ stream_id: 101, name: 'News' }],
+        get_series: [{ series_id: 5, name: 'Show' }],
+      }[action] || []);
+    });
+    expect((await performSync(7, 1)).status).toBe('success');
+    expect(syncSeriesEpisodes).toHaveBeenCalledWith(7, 'https://backup.example/alt');
+    expect(memDb.prepare('SELECT url FROM providers').get().url).toBe('http://provider.example');
+  });
 
   it('reports an unreachable provider as an error instead of a 0/0/0 success', async () => {
     routeFetch({});                                   // every catalog call aborts
@@ -285,6 +318,13 @@ describe('sync status reporting', () => {
   });
 
   const live = 'live/news.ts', movie = 'movie/film.mp4', series = 'series/show.ts';
+  it('passes a direct playlist URL through without appending panel credentials', async () => {
+    const url = 'https://playlist.example/get.php?token=abc';
+    memDb.prepare('UPDATE providers SET url = ?').run(url);
+    await syncPlaylist(live);
+    expect(fetchSafe.mock.calls.map(([target]) => target)).toEqual([url]);
+  });
+
   async function syncPlaylist(...paths) {
     const body = '#EXTM3U\n' + paths.map(path => `#EXTINF:-1,${path}\nhttp://cdn.example/${path}\n`).join('');
     fetchSafe.mockImplementation(async url => {
@@ -307,6 +347,61 @@ describe('sync status reporting', () => {
 
   const assigned = () => memDb.prepare(`SELECT uc.*,pc.name FROM user_channels uc
     JOIN provider_channels pc ON pc.id=uc.provider_channel_id WHERE uc.user_category_id=10`).get();
+
+  it('keeps existing playlist assignments when a newer parser recognizes a signed movie URL', async () => {
+    const signedMovie = 'watch/film.mkv?signature=movie';
+    const signedSeries = 'series/episode.mkv?key=1';
+    await syncPlaylist(signedMovie);
+    // Previous releases treated signed movies outside /movie/ as live channels.
+    memDb.exec(`
+      UPDATE provider_channels SET stream_type='live', metadata=json_remove(metadata, '$._catalog_source');
+      INSERT INTO epg_channel_mappings (provider_channel_id) SELECT id FROM provider_channels;
+      INSERT INTO stream_stats (channel_id) SELECT id FROM provider_channels;
+    `);
+    assignLiveChannel();
+    const original = assigned();
+    expect(original.assignment_origin).toBe('manual');
+    await syncPlaylist(live, signedMovie, signedSeries, 'watch/other.MP4');
+    expect(assigned()).toEqual(original);
+    expect(memDb.prepare('SELECT provider_channel_id FROM epg_channel_mappings').get().provider_channel_id).toBe(original.provider_channel_id);
+    expect(memDb.prepare('SELECT channel_id FROM stream_stats').get().channel_id).toBe(original.provider_channel_id);
+    const type = memDb.prepare('SELECT stream_type FROM provider_channels WHERE name = ?');
+    expect(type.get(signedMovie).stream_type).toBe('live');
+    expect(type.get(signedSeries).stream_type).toBe('series');
+    expect(type.get('watch/other.MP4').stream_type).toBe('movie');
+    expect(memDb.prepare("SELECT last_nonempty_count FROM provider_sync_state WHERE stream_type='m3u:live'").get().last_nonempty_count).toBe(2);
+  });
+
+  it('keeps playlist assignments through a mirror outage, ambiguous rows and primary recovery', async () => {
+    const primary = 'https://primary.test/get.php?type=m3u_plus';
+    const backup = 'https://mirror.test/get.php?type=m3u_plus';
+    memDb.prepare('UPDATE providers SET url = ?, backup_urls = ?').run(primary, JSON.stringify([backup]));
+    const sync = async (address, ...urls) => {
+      fetchSafe.mockImplementation(async url => {
+        if (url !== address) throw aborted();
+        return { ok: true, body: Readable.from(['#EXTM3U\n' + urls.map(u => `#EXTINF:-1,News\n${u}\n`).join('')]) };
+      });
+      expect((await performSync(7, 1)).status).toBe('success');
+    };
+    const mainStream = 'https://primary.test/live/u/p/100.ts';
+    const mirrorStream = 'https://mirror.test/live/u/p/100.ts';
+    const stored = () => memDb.prepare(`SELECT id, remote_stream_id, json_extract(metadata, '$.original_url') AS url
+      FROM provider_channels ORDER BY id`).all();
+    await sync(primary, mainStream);
+    assignLiveChannel();
+    const [original] = stored();
+    const assignment = assigned();
+    await sync(backup, mirrorStream);
+    expect(assigned()).toEqual(assignment);
+    expect(stored()).toEqual([{ ...original, url: mirrorStream }]);
+    await sync(backup, mainStream, mirrorStream);
+    expect(stored().map(row => row.url)).toEqual([mainStream, mirrorStream]);
+    await sync(backup, 'https://cdn.test/different.ts');
+    expect(assigned()).toEqual(assignment);
+    await sync(primary, mainStream);
+    expect(stored()).toEqual([original]);
+    expect(assigned()).toEqual(assignment);
+  });
 
   it('preserves a manual live assignment through an empty M3U section and resets on recovery', async () => {
     await syncPlaylist(live, movie, series);

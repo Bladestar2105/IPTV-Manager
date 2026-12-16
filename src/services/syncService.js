@@ -5,6 +5,7 @@ import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { decrypt } from '../utils/crypto.js';
 import { isAdultCategory, sanitizeErrorMessage } from '../utils/helpers.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
+import { playlistMediaUrl } from '../utils/playlistChannel.js';
 import { prePopulateProviderIconCache } from './logoResolver.js';
 import { isTrustedMappingAssignment } from './userChannelAssignmentService.js';
 import { describeCatalogFailures, fetchProviderCatalog, isPlaylistChannel } from './providerCatalogSyncService.js';
@@ -203,7 +204,7 @@ function updateProviderSyncState(database, providerId, streamType, snapshotCount
 export async function checkProviderExpiry(providerId) {
   try {
     const provider = db.prepare('SELECT * FROM providers WHERE id = ?').get(providerId);
-    if (!provider) return null;
+      if (!provider || /[?#]/.test(provider.url)) return null; // direct playlist URL
 
     const password = decrypt(provider.password);
     const baseUrl = provider.url.replace(/\/+$/, '');
@@ -515,7 +516,7 @@ export async function performSync(providerId, userId, options = {}) {
     console.info(`Starting sync for provider ${provider.name} (user ${userId})`);
 
     // Fetch and normalize the provider catalog before applying local mappings.
-    const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures, m3uMode = false } =
+    const { allChannels, allCategories, completeStreamTypes, snapshotStates, failures, m3uMode = false, seriesBaseUrl, backupPlaylist } =
       await fetchProviderCatalog(fetchProvider);
     catalogFailures = failures || [];
 
@@ -600,15 +601,33 @@ export async function performSync(providerId, userId, options = {}) {
         existingMap.set(remoteId, row);
       }
 
+      if (backupPlaylist) {
+        // An exact URL always wins. Never collapse two entries from the
+        // same playlist, or give a mirror the ID of an existing API row.
+        const exactIds = new Set(allChannels.map(ch => ch.stream_id));
+        for (const ch of allChannels) {
+          if (ch.primaryId && !exactIds.has(ch.primaryId) && !existingMap.has(ch.stream_id) &&
+              !otherSourceIds.has(ch.primaryId)) ch.stream_id = ch.primaryId;
+        }
+      }
+
       const seenRemoteIdsByType = new Map();
       const selectedChannelIndexByRemoteId = new Map();
       for (let i = 0; i < allChannels.length; i++) {
         const channel = allChannels[i];
         const remoteId = Number(channel.stream_id || channel.series_id || channel.id || 0);
         if (remoteId > 0 && !otherSourceIds.has(remoteId)) {
-          const streamType = channel.stream_type || 'live';
           const existingRow = existingMap.get(remoteId);
           const existingType = existingRow?.stream_type || 'live';
+          // A parser upgrade can recognize a movie extension in a URL that
+          // used to be classified as live. Keep the existing assignment type
+          // only for the identical playlist URL, never for a reused ID alone.
+          if (m3uMode && existingRow && existingType !== channel.stream_type &&
+              playlistMediaUrl(existingRow) === channel.original_url) {
+            channel.stream_type = existingType;
+            channel.category_type = existingType;
+          }
+          const streamType = channel.stream_type || 'live';
           const selectedIndex = selectedChannelIndexByRemoteId.get(remoteId);
           const selectedType = selectedIndex === undefined ? null : (allChannels[selectedIndex].stream_type || 'live');
           // Overlapping live/VOD IDs must not retarget an existing playback identity.
@@ -623,12 +642,15 @@ export async function performSync(providerId, userId, options = {}) {
       aiSnapshot = captureSyncSnapshot(providerId);
 
       const cleanupTypes = new Set();
-      for (const streamType of completeStreamTypes) {
+      // Unknown CDN/path changes on a mirror are not evidence of a removal.
+      // Only a primary playlist may advance its empty counters or delete rows.
+      for (const streamType of backupPlaylist ? [] : completeStreamTypes) {
         const snapshot = snapshotStates.get(streamType);
         if (!snapshot) continue;
         const localCount = localCounts.get(streamType) || 0;
         const stateKey = m3uMode ? `m3u:${streamType}` : streamType;
-        if (updateProviderSyncState(db, providerId, stateKey, snapshot.count, localCount, startTime)) {
+        const count = m3uMode ? (seenRemoteIdsByType.get(streamType)?.size || 0) : snapshot.count;
+        if (updateProviderSyncState(db, providerId, stateKey, count, localCount, startTime)) {
           cleanupTypes.add(streamType);
         }
       }
@@ -1075,8 +1097,9 @@ export async function performSync(providerId, userId, options = {}) {
     // Fetch series episodes in the background so get.php can expand series
     // into per-episode entries. Fire-and-forget: manual syncs return fast.
     const episodesEnabled = !config || config.sync_series_episodes === undefined || Number(config.sync_series_episodes) !== 0;
-    if (episodesEnabled) {
-      syncSeriesEpisodes(providerId).catch(err => console.error(`Episode sync failed for provider ${providerId}:`, err.message));
+    if (episodesEnabled && status === 'success' && !m3uMode && completeStreamTypes.has('series')) {
+      syncSeriesEpisodes(providerId, seriesBaseUrl).catch(err =>
+        console.error(`Episode sync failed for provider ${providerId}:`, sanitizeErrorMessage(err)));
     }
 
   } catch (e) {

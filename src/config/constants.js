@@ -19,6 +19,8 @@ export const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '../../');
 export const CACHE_DIR = path.join(DATA_DIR, 'cache');
 export const EPG_CACHE_DIR = path.join(CACHE_DIR, 'epg');
 export const EPG_DB_PATH = path.join(DATA_DIR, 'epg.db');
+export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+export const MAX_ARCHIVE_JSON_BYTES = 200 * 1024 * 1024;
 export const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36';
 export const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '30d';
 // bcrypt rewrites anything below 4 to 4 without saying so, and `parseInt` reads

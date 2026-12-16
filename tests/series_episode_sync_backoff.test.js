@@ -1,3 +1,4 @@
+import { migrateSeriesEpisodes } from '../src/database/migrationCatalog.js';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
@@ -9,28 +10,23 @@ vi.mock('../src/utils/network.js', async importOriginal => ({ ...(await importOr
 vi.mock('../src/utils/crypto.js', () => ({ decrypt: v => v, encrypt: v => v }));
 vi.mock('../src/services/cacheService.js', () => ({ clearChannelsCache: vi.fn() }));
 
-const { syncSeriesEpisodes } = await import('../src/services/seriesSyncService.js');
+const { syncSeriesEpisode, syncSeriesEpisodes } = await import('../src/services/seriesSyncService.js');
 const { acquireSourceLock, clearProviderLocks, resetProviderLockState } =
   await import('../src/services/providerLockService.js');
 
 const SOURCE = 'http://panel.example:80';
 
 memDb.exec(`
-  CREATE TABLE providers (id INTEGER PRIMARY KEY, name TEXT, url TEXT, username TEXT, password TEXT, user_id INTEGER);
+  CREATE TABLE providers (id INTEGER PRIMARY KEY, name TEXT, url TEXT, username TEXT, password TEXT, user_id INTEGER, backup_urls TEXT);
   CREATE TABLE provider_channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id INTEGER, remote_stream_id INTEGER,
     name TEXT, stream_type TEXT, metadata TEXT
   );
-  CREATE TABLE provider_series_episodes (
-    source_key TEXT NOT NULL, series_remote_id INTEGER NOT NULL, remote_episode_id INTEGER NOT NULL,
-    season INTEGER, episode_num INTEGER, title TEXT, container_extension TEXT, logo TEXT, added TEXT,
-    PRIMARY KEY (source_key, series_remote_id, remote_episode_id)
-  );
-  CREATE TABLE provider_series_state (
-    source_key TEXT NOT NULL, series_remote_id INTEGER NOT NULL, last_modified TEXT, synced_at INTEGER,
-    PRIMARY KEY (source_key, series_remote_id)
-  );
+  CREATE TABLE user_channels (id INTEGER PRIMARY KEY);
+  CREATE TABLE sync_configs (provider_id INTEGER UNIQUE);
+  CREATE TABLE sync_logs (id INTEGER PRIMARY KEY, provider_id INTEGER, status TEXT);
 `);
+migrateSeriesEpisodes(memDb);
 
 function seedSeries(count) {
   const insert = memDb.prepare(
@@ -60,16 +56,131 @@ const aborted = () => {
 describe('episode sync back-off', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('EPISODE_SYNC_MIN_INTERVAL_MS', '1');
+    vi.stubEnv('EPISODE_SYNC_MAX_REQUESTS_PER_RUN', '1000');
     resetProviderLockState();
     clearProviderLocks();
-    for (const table of ['provider_series_state', 'provider_series_episodes', 'provider_channels', 'providers']) {
+    for (const table of ['sync_logs', 'sync_configs', 'provider_episode_sync', 'provider_series_state', 'provider_series_episodes', 'provider_channels', 'providers']) {
       memDb.prepare(`DELETE FROM ${table}`).run();
     }
     memDb.prepare('INSERT INTO providers (id, name, url, username, password, user_id) VALUES (1, ?, ?, ?, ?, 1)')
       .run('panel', SOURCE, 'u', 'p');
   });
 
-  afterAll(() => memDb.close());
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    memDb.close();
+  });
+
+  const success = () => ({ ok: true, json: async () => ({ episodes: { 1: [{ id: 101 }] } }) });
+  const urls = () => fetchSafe.mock.calls.map(([url]) => new URL(url));
+
+  it('paces starts, counts sibling retries against the same budget and resumes past failures', async () => {
+    seedSharedSeries(6);
+    vi.stubEnv('EPISODE_SYNC_MAX_REQUESTS_PER_RUN', '4');
+    vi.stubEnv('EPISODE_SYNC_MIN_INTERVAL_MS', '250');
+    vi.useFakeTimers();
+    try {
+      const starts = [];
+      fetchSafe.mockImplementation(async () => {
+        starts.push(Date.now());
+        return { ok: false, status: 503 };
+      });
+      const run = syncSeriesEpisodes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await run).toMatchObject({ total: 6, synced: 0, requests: 4, gaveUp: false });
+      expect(starts.map(t => t - starts[0])).toEqual([0, 250, 500, 750]);
+      expect(urls().some(url => url.searchParams.get('username') === 'healthy')).toBe(true);
+
+      const firstIds = new Set(urls().map(url => url.searchParams.get('series_id')));
+      fetchSafe.mockClear().mockImplementation(success);
+      const second = syncSeriesEpisodes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await second).toMatchObject({ synced: 4, requests: 4 });
+      expect(firstIds.has(urls()[0].searchParams.get('series_id'))).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('counts failures across short runs, pauses the failing account and lets a healthy sibling continue', async () => {
+    seedSeries(2);
+    fetchSafe.mockResolvedValue({ ok: false, status: 503 });
+    for (let i = 0; i < 2; i++) expect((await syncSeriesEpisodes(1)).gaveUp).toBe(false);
+    memDb.exec(`INSERT INTO providers (id, name, url, username, password) VALUES (2,'sibling','http://panel.example','healthy','p');
+      INSERT INTO provider_channels (provider_id, remote_stream_id, stream_type) VALUES (2, 42, 'series');`);
+    fetchSafe.mockImplementation(async url => url.includes('healthy') ? success() : { ok: false, status: 503 });
+    expect(await syncSeriesEpisodes(1)).toMatchObject({ synced: 1, gaveUpProviders: 1, gaveUp: false });
+    fetchSafe.mockClear();
+    memDb.exec("INSERT INTO provider_channels (provider_id, remote_stream_id, stream_type) VALUES (2, 43, 'series')");
+    expect((await syncSeriesEpisodes(2)).synced).toBe(1);
+    expect(urls().map(u => u.searchParams.get('username'))).toEqual(['healthy']);
+    memDb.exec('UPDATE provider_episode_sync SET retry_at = 0');
+    fetchSafe.mockImplementation(success);
+    expect((await syncSeriesEpisodes(1)).synced).toBe(2);
+  });
+
+  it('does not use a failed or disabled sibling, even if its previous catalog is cached', async () => {
+    seedSharedSeries(3);
+    memDb.exec("INSERT INTO sync_logs (provider_id,status) VALUES (1,'error')");
+    fetchSafe.mockImplementation(success);
+    expect((await syncSeriesEpisodes(2)).synced).toBe(3);
+    memDb.exec(`DELETE FROM provider_series_state;
+      INSERT INTO sync_configs (provider_id, sync_series_episodes) VALUES (2,0)`);
+    fetchSafe.mockClear();
+    await syncSeriesEpisodes(1);
+    expect(fetchSafe).not.toHaveBeenCalled();
+  });
+
+  it.each(['catalog error', 'address change'])('stops issuing requests after a concurrent %s', async reason => {
+    seedSeries(8);
+    fetchSafe.mockImplementation(async () => {
+      if (reason === 'catalog error') memDb.exec("INSERT INTO sync_logs (provider_id,status) VALUES (1,'error')");
+      else memDb.exec("UPDATE providers SET url = 'https://new.example'");
+      return success();
+    });
+    await syncSeriesEpisodes(1);
+    expect(fetchSafe).toHaveBeenCalledTimes(1);
+    if (reason === 'address change') {
+      expect(memDb.prepare('SELECT * FROM provider_series_state').all()).toEqual([]);
+      expect(memDb.prepare('SELECT * FROM provider_series_episodes').all()).toEqual([]);
+    }
+  });
+
+  it('uses the catalog backup only for accounts that configured it and keeps the primary cache key', async () => {
+    seedSharedSeries(1);
+    memDb.exec(`UPDATE providers SET backup_urls = '["https://backup.test/alt/"]' WHERE id = 1`);
+    fetchSafe.mockImplementation(async url => url.includes('healthy') ? success() : { ok: false, status: 401 });
+    expect((await syncSeriesEpisodes(1, 'https://backup.test/alt')).synced).toBe(1);
+    expect(urls().map(u => [u.host, u.pathname, u.searchParams.get('username')])).toEqual([
+      ['backup.test', '/alt/player_api.php', 'u'], ['panel.example', '/player_api.php', 'healthy'],
+    ]);
+    expect(memDb.prepare('SELECT source_key FROM provider_series_state').get().source_key).toBe(SOURCE);
+    memDb.exec('DELETE FROM provider_series_state');
+    fetchSafe.mockClear().mockImplementation(success);
+    await syncSeriesEpisodes(1, 'https://unconfigured.test');
+    expect(urls()[0].host).toBe('panel.example');
+  });
+
+  it('uses a shared working backup for sibling-only series with the sibling login', async () => {
+    seedSeries(1);
+    memDb.exec(`INSERT INTO providers (id, name, url, username, password) VALUES (2,'sibling','http://panel.example','other','pw');
+      UPDATE providers SET backup_urls = '["https://backup.test/alt/"]';
+      INSERT INTO provider_channels (provider_id, remote_stream_id, stream_type) VALUES (2, 42, 'series');`);
+    fetchSafe.mockImplementation(async url => url.startsWith('https://backup.test/alt/') ? success() : { ok: false, status: 503 });
+    expect(await syncSeriesEpisodes(1, 'https://backup.test/alt')).toMatchObject({ synced: 2, requests: 2 });
+    expect(urls().map(u => [u.host, u.searchParams.get('series_id'), u.searchParams.get('username')])).toEqual([
+      ['backup.test', '1', 'u'], ['backup.test', '42', 'other'],
+    ]);
+  });
+
+  it('discards a late on-demand reply after a provider move', async () => {
+    seedSeries(1);
+    fetchSafe.mockImplementation(async () => {
+      memDb.exec("UPDATE providers SET url = 'https://new.example'");
+      return success();
+    });
+    expect(await syncSeriesEpisode(1, 1)).toMatchObject({ synced: 0 });
+    expect(memDb.prepare('SELECT * FROM provider_series_episodes').all()).toEqual([]);
+  });
 
   it('reads the series of a panel without making SQLite sort them', async () => {
     // The queue used to come from one query ordered by
@@ -357,8 +468,8 @@ describe('episode sync back-off', () => {
     expect(after.skipped).toBeFalsy();
   }, 20000);
 
-  it('releases the panel lock when the run ends', async () => {
-    seedSeries(5);
+  it('releases the panel lock one failure below the pause threshold', async () => {
+    seedSeries(4);
     fetchSafe.mockImplementation(async () => { throw aborted(); });
     await syncSeriesEpisodes(1);
 
@@ -366,4 +477,15 @@ describe('episode sync back-off', () => {
     expect(again).not.toBeNull();
     again.release();
   }, 20000);
+
+  it('pauses at exactly five consecutive failures and resets the count on success', async () => {
+    seedSeries(4);
+    fetchSafe.mockResolvedValue({ ok: false, status: 503 });
+    expect((await syncSeriesEpisodes(1)).gaveUp).toBe(false);
+    fetchSafe.mockImplementationOnce(success);
+    expect((await syncSeriesEpisodes(1)).gaveUp).toBe(false);
+    expect(memDb.prepare('SELECT failures FROM provider_episode_sync').get().failures).toBe(3);
+    expect((await syncSeriesEpisodes(1)).gaveUp).toBe(true);
+    expect(await syncSeriesEpisodes(1)).toEqual({ skipped: true });
+  });
 });

@@ -11,6 +11,8 @@ import { getArchiveDays } from '../utils/archive.js';
 import { streamBatchEpgResponse } from './xtreamBatchEpgResponse.js';
 import { decrypt } from '../utils/crypto.js';
 import { getBaseUrl, providerSourceKey } from '../utils/helpers.js';
+import { providerBaseUrls } from '../utils/providerUrls.js';
+import { playlistMediaUrl } from '../utils/playlistChannel.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { expiryEpoch } from '../utils/stalker.js';
@@ -279,20 +281,23 @@ export const playerApi = async (req, res) => {
       const seriesId = Number(req.query.series_id);
       if (!seriesId) return res.json({});
 
-      const channel = db.prepare(`
-        SELECT uc.id as user_channel_id, uc.custom_name, uc.user_category_id, pc.*, p.url, p.username, p.password
+      const seriesQuery = db.prepare(`
+        SELECT uc.id as user_channel_id, uc.custom_name, uc.user_category_id,
+               pc.id, pc.provider_id, pc.remote_stream_id, pc.metadata, p.url, p.backup_urls, p.username, p.password
         FROM authorized_user_channels uc
         JOIN provider_channels pc ON pc.id = uc.provider_channel_id
         JOIN providers p ON p.id = pc.provider_id
         JOIN user_categories cat ON cat.id = uc.user_category_id
         WHERE uc.id = ? AND cat.user_id = ? AND uc.is_hidden = 0 AND pc.stream_type = 'series'
-      `).get(seriesId, user.id);
+      `);
+      const channel = seriesQuery.get(seriesId, user.id);
 
       if (!channel) return res.json({});
       if (shareScope.allowedSet && !shareScope.allowedSet.has(Number(channel.user_channel_id))) return res.json({});
 
+      const [baseUrl] = providerBaseUrls(channel);
+      if (!baseUrl || playlistMediaUrl(channel)) return res.json({});
       const provPass = decrypt(channel.password);
-      const baseUrl = channel.url.replace(/\/+$/, '');
       const remoteSeriesId = channel.remote_stream_id;
 
       try {
@@ -322,7 +327,15 @@ export const playerApi = async (req, res) => {
                logo = excluded.logo,
                added = excluded.added
            `);
-           immediateTransaction(db, () => {
+           const applied = immediateTransaction(db, () => {
+             // A provider move can rebind the cache and aliases while we await
+             // the response. Recheck under the write lock before creating either.
+             const current = seriesQuery.get(seriesId, user.id);
+             if (!current || current.id !== channel.id || current.user_category_id !== channel.user_category_id ||
+                 current.provider_id !== channel.provider_id ||
+                 current.remote_stream_id !== remoteSeriesId || current.url !== channel.url ||
+                 current.backup_urls !== channel.backup_urls || playlistMediaUrl(current) ||
+                 current.username !== channel.username || current.password !== channel.password) return false;
              for (const seasonKey in data.episodes) {
                 const episodes = data.episodes[seasonKey];
                 if (!Array.isArray(episodes)) continue;
@@ -366,7 +379,9 @@ export const playerApi = async (req, res) => {
                     return true;
                 });
              }
+             return true;
            })();
+           if (!applied) return res.json({});
         }
 
         for (const section of [data?.info, data?.movie_data]) {
@@ -392,7 +407,7 @@ export const playerApi = async (req, res) => {
       if (!vodId) return res.json({});
 
       const channel = db.prepare(`
-        SELECT uc.id as user_channel_id, uc.custom_name, uc.user_category_id, pc.*, p.url, p.username, p.password
+        SELECT uc.id as user_channel_id, uc.custom_name, uc.user_category_id, pc.*, p.url, p.backup_urls, p.username, p.password
         FROM authorized_user_channels uc
         JOIN provider_channels pc ON pc.id = uc.provider_channel_id
         JOIN providers p ON p.id = pc.provider_id
@@ -403,8 +418,9 @@ export const playerApi = async (req, res) => {
       if (!channel) return res.json({});
       if (shareScope.allowedSet && !shareScope.allowedSet.has(Number(channel.user_channel_id))) return res.json({});
 
+      const [baseUrl] = providerBaseUrls(channel);
+      if (!baseUrl || playlistMediaUrl(channel)) return res.json({});
       const provPass = decrypt(channel.password);
-      const baseUrl = channel.url.replace(/\/+$/, '');
       const remoteVodId = channel.remote_stream_id;
 
       try {

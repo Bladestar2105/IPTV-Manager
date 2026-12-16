@@ -1,7 +1,7 @@
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { DATA_DIR } from '../config/constants.js';
+import { DATA_DIR, MAX_ARCHIVE_BYTES } from '../config/constants.js';
 
 const uploadDir = path.join(DATA_DIR, 'temp_uploads');
 if (!fs.existsSync(uploadDir)) {
@@ -34,6 +34,6 @@ export const fileFilter = (req, file, cb) => {
 
 export const upload = multer({
     dest: uploadDir,
-    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max
+    limits: { fileSize: MAX_ARCHIVE_BYTES },
     fileFilter: fileFilter
 });

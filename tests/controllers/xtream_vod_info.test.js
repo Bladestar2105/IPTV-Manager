@@ -76,7 +76,7 @@ describe('xtreamController - get_vod_info', () => {
     expect(res.json).toHaveBeenCalledWith({});
   });
 
-  it('should return movie info and update stream_id correctly', async () => {
+  it.each(['primary', 'backup'])('returns movie info from the %s panel and updates stream_id correctly', async source => {
     const user = { id: 1, is_share_guest: false };
     const vodId = 100;
     const remoteVodId = 555;
@@ -92,7 +92,8 @@ describe('xtreamController - get_vod_info', () => {
     const channelData = {
       user_channel_id: vodId,
       remote_stream_id: remoteVodId,
-      url: providerUrl,
+      url: source === 'primary' ? providerUrl : 'https://playlist.test/list?token=private',
+      backup_urls: source === 'backup' ? JSON.stringify([providerUrl]) : null,
       username: 'user',
       password: 'enc_password',
       provider_id: 10,
