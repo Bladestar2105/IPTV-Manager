@@ -97,8 +97,9 @@ class M3uParser {
         const extension = /\.(mpd|mp4|mkv)$/i.exec(path)?.[1].toLowerCase();
         if (extension) this.currentChannel.container_extension = extension;
         if (extension === 'mpd') this.currentChannel.stream_type = 'live';
-        else if (path.includes('/series/')) this.currentChannel.stream_type = 'series';
+        // A standalone video has no series catalog to expand, even under /series/.
         else if (path.includes('/movie/') || extension === 'mp4' || extension === 'mkv') this.currentChannel.stream_type = 'movie';
+        else if (path.includes('/series/')) this.currentChannel.stream_type = 'series';
         else this.currentChannel.stream_type = 'live';
 
         this.channels.push(this.currentChannel);

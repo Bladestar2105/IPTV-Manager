@@ -328,8 +328,10 @@ advance the empty-snapshot counters.
 
 For M3U live channels and movies, Manager proxies the playlist's media URL,
 including its query string and playback headers. The assigned provider's
-connection limit applies. A playlist mirror can supply a replacement media
-URL during synchronization. When a parser update changes the inferred type
+connection limit applies. A newly imported MP4 or MKV file uses the movie
+playback route even under `/series/`. Each such URL identifies one playable
+file and requires no episode lookup. A playlist mirror can supply a replacement
+media URL during synchronization. When a parser update changes the inferred type
 of an identical playlist URL, the existing channel keeps its original type
 and assignments. Xtream entries keep their account-based playback URLs even
 when the catalog also includes an `original_url`.

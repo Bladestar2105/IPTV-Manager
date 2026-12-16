@@ -350,7 +350,7 @@ describe('sync status reporting', () => {
 
   it('keeps existing playlist assignments when a newer parser recognizes a signed movie URL', async () => {
     const signedMovie = 'watch/film.mkv?signature=movie';
-    const signedSeries = 'series/episode.mkv?key=1';
+    const signedEpisode = 'series/episode.mkv?key=1';
     await syncPlaylist(signedMovie);
     // Previous releases treated signed movies outside /movie/ as live channels.
     memDb.exec(`
@@ -361,14 +361,15 @@ describe('sync status reporting', () => {
     assignLiveChannel();
     const original = assigned();
     expect(original.assignment_origin).toBe('manual');
-    await syncPlaylist(live, signedMovie, signedSeries, 'watch/other.MP4');
+    await syncPlaylist(live, signedMovie, signedEpisode, 'series/user/pass/123.MP4', series);
     expect(assigned()).toEqual(original);
     expect(memDb.prepare('SELECT provider_channel_id FROM epg_channel_mappings').get().provider_channel_id).toBe(original.provider_channel_id);
     expect(memDb.prepare('SELECT channel_id FROM stream_stats').get().channel_id).toBe(original.provider_channel_id);
     const type = memDb.prepare('SELECT stream_type FROM provider_channels WHERE name = ?');
     expect(type.get(signedMovie).stream_type).toBe('live');
-    expect(type.get(signedSeries).stream_type).toBe('series');
-    expect(type.get('watch/other.MP4').stream_type).toBe('movie');
+    expect(type.get(signedEpisode).stream_type).toBe('movie');
+    expect(type.get(series).stream_type).toBe('series');
+    expect(type.get('series/user/pass/123.MP4').stream_type).toBe('movie');
     expect(memDb.prepare("SELECT last_nonempty_count FROM provider_sync_state WHERE stream_type='m3u:live'").get().last_nonempty_count).toBe(2);
   });
 

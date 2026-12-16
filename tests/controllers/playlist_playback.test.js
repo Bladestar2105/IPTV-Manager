@@ -17,12 +17,14 @@ const { encrypt } = await import('../../src/utils/crypto.js');
 const { performSync } = await import('../../src/services/syncService.js');
 const { default: streamManager } = await import('../../src/services/streamManager.js');
 const { default: streams } = await import('../../src/routes/streams.js');
+const { default: xtream } = await import('../../src/routes/xtream.js');
 const { default: proxy } = await import('../../src/routes/proxy.js');
-const client = suiteClient(express().use(streams).use('/api/proxy', proxy));
+const client = suiteClient(express().use(xtream).use(streams).use('/api/proxy', proxy));
 const primary = 'https://primary.test/list.m3u?token=first';
 const backup = 'https://backup.test/list.m3u?token=second';
 const live = 'https://primary.test/media/news.ts?signature=live';
 const movie = 'https://cdn.test/watch/film.mkv?signature=movie';
+const episode = 'https://cdn.test/series/user/pass/123.mkv?signature=episode';
 const playlist = `#EXTM3U
 #EXTINF:-1,News
 #EXTVLCOPT:http-user-agent=NewsPlayer
@@ -30,6 +32,8 @@ ${live}
 #EXTINF:-1,Film
 #EXTVLCOPT:http-referrer=https://guide.test/
 ${movie}
+#EXTINF:-1,Episode
+${episode}
 `;
 const ids = {};
 const livePath = () => `/live/viewer/pass/${ids.News}.ts`;
@@ -51,7 +55,7 @@ beforeAll(async () => {
   db.prepare(`INSERT INTO providers (id, user_id, name, url, username, password, backup_urls, max_connections)
     VALUES (1, 1, 'Playlist', ?, 'provider', ?, ?, 1)`).run(primary, encrypt('private'), JSON.stringify([backup]));
   db.exec(`INSERT INTO sync_configs (provider_id, user_id, auto_add_channels, auto_add_categories) VALUES (1, 1, 0, 0);
-    INSERT INTO user_categories (id, user_id, name, type) VALUES (1, 1, 'Live', 'live'), (2, 1, 'Films', 'movie');`);
+    INSERT INTO user_categories (id, user_id, name, type) VALUES (1, 1, 'Live', 'live'), (2, 1, 'Films', 'movie'), (3, 1, 'Shows', 'series');`);
   await sync(primary);
   db.exec(`INSERT INTO user_channels (provider_channel_id, user_category_id, assignment_origin)
     SELECT pc.id, cat.id, 'manual' FROM provider_channels pc JOIN user_categories cat ON cat.type = pc.stream_type`);
@@ -72,6 +76,21 @@ it('plays the imported URL with its headers and never sends panel credentials to
   expect(fetch).toHaveBeenCalledOnce();
   expect(new Headers(fetch.mock.calls[0][1].headers).get('user-agent')).toBe('NewsPlayer');
   expect(await streamManager.getProviderConnectionCount(1)).toBe(0);
+});
+
+it('exports and plays a standalone M3U episode without cached series data', async () => {
+  expect(db.prepare('SELECT 1 FROM provider_series_episodes').get()).toBeUndefined();
+  const response = await client.get('/get.php?username=viewer&password=pass').buffer(true).expect(200);
+  const list = response.text || response.body.toString();
+  expect(list).toContain('#EXTINF:-1,Episode\n');
+  const url = new URL(list.split('#EXTINF:-1,Episode\n')[1].split('\n')[0]);
+  expect(url.pathname).toBe(`/movie/viewer/pass/${ids.Episode}.mkv`);
+  expect(list).not.toMatch(/cdn\.test|signature=episode/);
+  fetch.mockResolvedValueOnce(new Response(Buffer.from('1a45dfa3800000000000', 'hex'), {
+    headers: { 'Content-Type': 'video/x-matroska' },
+  }));
+  await client.get(url.pathname).expect(200).expect('Content-Type', /video\/x-matroska/);
+  expect(fetch.mock.calls.map(([target]) => target)).toEqual([episode]);
 });
 
 it('keeps the signed movie URL and Range requests behind a Manager grant', async () => {
