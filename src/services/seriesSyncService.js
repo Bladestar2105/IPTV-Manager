@@ -7,6 +7,7 @@ import { decrypt } from '../utils/crypto.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 import { providerSourceKey, sanitizeErrorMessage } from '../utils/helpers.js';
 import { resolveBudget } from '../utils/env.js';
+import { providerBaseUrls } from '../utils/providerUrls.js';
 
 // --- Series episode sync ----------------------------------------------------
 // Xtream get.php playlists list every episode of every series. Episodes are
@@ -24,7 +25,7 @@ const EPISODE_SYNC_CONCURRENCY = 3;
 // Stop repeated failures against an unresponsive account instead of spending
 // one timeout per queued series; a later sync can retry.
 const EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES = resolveBudget(
-  process.env.EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES, 25, 5, Number.MAX_SAFE_INTEGER,
+  process.env.EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES, 5, 1, Number.MAX_SAFE_INTEGER,
   'EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES');
 // Giving up says the panel is down, and the panel is shared: every provider row
 // pointing at it would otherwise take the freed lock in turn and spend its own
@@ -66,7 +67,13 @@ export function parseSeriesInfoEpisodes(data) {
   return episodes;
 }
 
+function sameAccount(current, original) {
+  return current && current.url === original.url && current.username === original.username &&
+    current.password === original.password && current.backup_urls === original.backup_urls;
+}
+
 function createSeriesEpisodeWriter(sourceKey) {
+  const currentProvider = db.prepare('SELECT * FROM providers WHERE id = ?');
   const upsertEpisode = db.prepare(`
     INSERT INTO provider_series_episodes
       (source_key, series_remote_id, remote_episode_id, season, episode_num, title, container_extension, logo, added)
@@ -92,7 +99,9 @@ function createSeriesEpisodeWriter(sourceKey) {
   // BEGIN IMMEDIATE: this body upserts, then reads the existing episodes, then
   // deletes. A deferred transaction failed here with "database is locked" while
   // a catalog sync was writing.
-  return immediateTransaction(db, (sid, lastModified, episodes) => {
+  return immediateTransaction(db, (provider, sid, lastModified, episodes) => {
+    // A confirmed move can transfer this cache while the response is in flight.
+    if (!sameAccount(currentProvider.get(provider.id), provider)) return false;
     const keep = new Set();
     for (const ep of episodes) {
       upsertEpisode.run(sourceKey, sid, ep.remote_episode_id, ep.season, ep.episode_num, ep.title, ep.container_extension, ep.logo, ep.added);
@@ -102,10 +111,11 @@ function createSeriesEpisodeWriter(sourceKey) {
       if (!keep.has(Number(row.remote_episode_id))) deleteEpisode.run(sourceKey, sid, row.remote_episode_id);
     }
     upsertState.run(sourceKey, sid, lastModified, Math.floor(Date.now() / 1000));
+    return true;
   });
 }
 
-async function fetchSeriesEpisodes(baseUrl, authParams, sid, lastModified, applySeries) {
+async function fetchSeriesEpisodes({ provider, baseUrl, authParams }, sid, lastModified, applySeries) {
   const resp = await fetchSafe(`${baseUrl}/player_api.php?${authParams}&action=get_series_info&series_id=${sid}`, { timeout: 30000 });
   if (!resp.ok) {
     discardBody(resp);
@@ -118,9 +128,10 @@ async function fetchSeriesEpisodes(baseUrl, authParams, sid, lastModified, apply
   }
   // One series document; bounded so a stalled body cannot hold a worker slot.
   const data = await readBodyWithLimit(resp, { as: 'json', timeoutMs: 30000, maxBytes: 32 * 1024 * 1024 });
-  // Error payloads (auth failures etc.) carry neither episodes nor info;
-  // skip instead of wiping previously synced episodes.
-  if (!data || typeof data !== 'object' || (!data.episodes && !data.info)) return null;
+  // Only an explicit, well-formed episode list can replace a cached season.
+  if (!data?.episodes || typeof data.episodes !== 'object') return null;
+  if (Object.values(data.episodes).some(season => !Array.isArray(season) ||
+      season.some(ep => !Number.isSafeInteger(Number(ep?.id)) || Number(ep.id) <= 0))) return null;
   const episodes = parseSeriesInfoEpisodes(data);
   for (const episode of episodes) {
     if (!episode.logo) continue;
@@ -132,7 +143,8 @@ async function fetchSeriesEpisodes(baseUrl, authParams, sid, lastModified, apply
   // The write is short and fully repeatable: it rebuilds the episode set for
   // this series from the payload that is already in memory.
   try {
-    await runWriteWithRetry(() => applySeries(sid, lastModified, episodes), { label: `series ${sid} episodes` });
+    const saved = await runWriteWithRetry(() => applySeries(provider, sid, lastModified, episodes), { label: `series ${sid} episodes` });
+    if (!saved) return undefined;
   } catch (e) {
     // Tag it at the one place that knows where the failure came from. Deciding
     // by "is this one of the three retryable SQLite codes" made SQLITE_FULL, an
@@ -168,7 +180,7 @@ export async function syncSeriesEpisode(providerId, seriesRemoteId) {
   let lastModified = '';
   try {
     const metadata = JSON.parse(series.metadata || '{}');
-    if (metadata.original_url) return { skipped: true };
+    if (metadata.original_url && metadata._catalog_source !== 'xtream') return { skipped: true };
     if (metadata.last_modified !== undefined && metadata.last_modified !== null) {
       lastModified = String(metadata.last_modified);
     }
@@ -176,15 +188,15 @@ export async function syncSeriesEpisode(providerId, seriesRemoteId) {
 
   const sourceKey = providerSourceKey(series.url);
   if (!sourceKey) return { error: 'Provider has no URL' };
+  const [baseUrl] = providerBaseUrls(series);
+  if (!baseUrl) return { skipped: true };
   const password = decrypt(series.password);
-  const baseUrl = series.url.replace(/\/+$/, '');
   const authParams = `username=${encodeURIComponent(series.username)}&password=${encodeURIComponent(password)}`;
   let episodeCount;
   try {
     episodeCount = await fetchSeriesEpisodesOnce(sourceKey, sid, () =>
       fetchSeriesEpisodes(
-        baseUrl,
-        authParams,
+        { provider: series, baseUrl, authParams },
         sid,
         lastModified,
         createSeriesEpisodeWriter(sourceKey)
@@ -196,12 +208,82 @@ export async function syncSeriesEpisode(providerId, seriesRemoteId) {
     console.debug(`Episode fetch failed for series ${sid}: ${sanitizeErrorMessage(e)}`);
     return { synced: 0, failed: 1 };
   }
-  if (episodeCount === null) return { synced: 0, failed: 1 };
+  if (episodeCount == null) return { synced: 0, failed: 1 };
   if (episodeCount > 0) clearChannelsCache();
   return { synced: 1, failed: 0, episodes: episodeCount };
 }
 
-export async function syncSeriesEpisodes(providerId) {
+// Read membership and prune in the same transaction. Otherwise a move into
+// this source between those steps could lose the freshly transferred series.
+function pruneRemovedSeries(provider, sourceKey) {
+  return immediateTransaction(db, () => {
+    const siblings = db.prepare('SELECT * FROM providers').all()
+      .filter(p => providerSourceKey(p.url) === sourceKey);
+    if (!siblings.some(p => p.id === provider.id && sameAccount(p, provider))) return null;
+    const ids = siblings.map(p => p.id);
+    for (const table of ['provider_series_episodes', 'provider_series_state']) {
+      db.prepare(`
+        DELETE FROM ${table} WHERE source_key = ? AND series_remote_id NOT IN (
+          SELECT remote_stream_id FROM provider_channels
+          WHERE provider_id IN (${ids.map(() => '?').join(',')}) AND stream_type = 'series')
+      `).run(sourceKey, ...ids);
+    }
+    return siblings;
+  })();
+}
+
+// Serialize only the starts, so slow responses can overlap. Sibling retries
+// share the same interval and count toward the same request limit.
+function createEpisodeBudget(eligible, givenUpProviders) {
+  const limit = resolveBudget(process.env.EPISODE_SYNC_MAX_REQUESTS_PER_RUN, 1000, 1, 100000, 'EPISODE_SYNC_MAX_REQUESTS_PER_RUN');
+  const interval = resolveBudget(process.env.EPISODE_SYNC_MIN_INTERVAL_MS, 250, 1, 60000, 'EPISODE_SYNC_MIN_INTERVAL_MS');
+  let requests = 0;
+  let nextStart = 0;
+  let turn = Promise.resolve();
+  const suspended = new Set();
+  return {
+    get exhausted() { return requests >= limit; },
+    get requests() { return requests; },
+    reserve(account) {
+      turn = turn.then(async () => {
+        if (requests >= limit || givenUpProviders.has(account.id) || suspended.has(account.id)) return false;
+        const delay = Math.ceil(nextStart - performance.now());
+        if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+        if (givenUpProviders.has(account.id)) return false;
+        if (!sameAccount(eligible.get(account.id), account)) {
+          suspended.add(account.id);
+          return false;
+        }
+        requests++;
+        nextStart = performance.now() + interval;
+        return true;
+      });
+      return turn;
+    },
+  };
+}
+
+function saveEpisodeProgress(providerId, sourceKey, credentials, eligible, givenUpProviders, givenUp, nextSeriesId) {
+  // Keep short runs from resetting the failure count. Only the affected
+  // account pauses on a mixed panel. A full outage uses the source lease.
+  const saveProgress = db.prepare(`
+    INSERT INTO provider_episode_sync (provider_id, source_key, next_series_id, failures, retry_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(provider_id) DO UPDATE SET source_key = excluded.source_key,
+      next_series_id = excluded.next_series_id, failures = excluded.failures, retry_at = excluded.retry_at
+  `);
+  const retryAt = Math.floor(Date.now() / 1000) + EPISODE_SYNC_GIVE_UP_COOLDOWN_SECONDS;
+  immediateTransaction(db, () => {
+    for (const [id, credential] of credentials) {
+      if (!sameAccount(eligible.get(id), credential.provider)) continue;
+      const paused = givenUpProviders.has(id);
+      saveProgress.run(id, sourceKey, id === providerId ? nextSeriesId : credential.nextSeriesId ?? null,
+        paused ? 0 : credential.failures, paused && !givenUp ? retryAt : 0);
+    }
+  })();
+}
+
+export async function syncSeriesEpisodes(providerId, seriesBaseUrl) {
   const provider = db.prepare('SELECT * FROM providers WHERE id = ?').get(providerId);
   if (!provider) return { error: 'Provider not found' };
 
@@ -233,22 +315,8 @@ export async function syncSeriesEpisodes(providerId) {
   let cooldownSeconds = 0;
 
   try {
-    // All provider rows pointing at the same upstream panel share the catalog
-    const siblings = db.prepare('SELECT id, url, username, password FROM providers').all()
-      .filter(p => providerSourceKey(p.url) === sourceKey);
-    const siblingProviderIds = siblings.map(p => p.id);
-
-    // Drop episodes/state of series that no longer exist at the upstream
-    // (i.e. in no provider row of this source)
-    const siblingPlaceholders = siblingProviderIds.map(() => '?').join(',');
-    db.prepare(`
-      DELETE FROM provider_series_episodes WHERE source_key = ? AND series_remote_id NOT IN (
-        SELECT remote_stream_id FROM provider_channels WHERE provider_id IN (${siblingPlaceholders}) AND stream_type = 'series')
-    `).run(sourceKey, ...siblingProviderIds);
-    db.prepare(`
-      DELETE FROM provider_series_state WHERE source_key = ? AND series_remote_id NOT IN (
-        SELECT remote_stream_id FROM provider_channels WHERE provider_id IN (${siblingPlaceholders}) AND stream_type = 'series')
-    `).run(sourceKey, ...siblingProviderIds);
+    const siblings = pruneRemovedSeries(provider, sourceKey);
+    if (!siblings) return { skipped: true };
 
     // Episodes are stored per source, and this run holds the source lock, so it
     // is the only run that will touch this panel. A queue filtered to the
@@ -258,15 +326,33 @@ export async function syncSeriesEpisodes(providerId) {
     // those series are never fetched at all. Queue the union of all siblings and
     // fetch each series with the credentials of a provider that actually carries
     // it; a sibling's login is not necessarily entitled to another's packages.
-    const credentials = new Map(siblings.map(sib => [sib.id, {
-      baseUrl: (sib.url || '').replace(/\/+$/, ''),
-      authParams: `username=${encodeURIComponent(sib.username)}&password=${encodeURIComponent(decrypt(sib.password))}`,
-    }]));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const progress = db.prepare('SELECT * FROM provider_episode_sync WHERE provider_id = ? AND source_key = ?');
+    const eligible = db.prepare(`
+      SELECT * FROM providers p WHERE p.id = ?
+        AND NOT EXISTS (SELECT 1 FROM sync_configs WHERE provider_id = p.id AND sync_series_episodes = 0)
+        AND COALESCE((SELECT status FROM sync_logs WHERE provider_id = p.id ORDER BY id DESC LIMIT 1), 'success') = 'success'
+    `);
+    const credentials = new Map();
+    const workingBase = seriesBaseUrl && URL.canParse(seriesBaseUrl) ? new URL(seriesBaseUrl).href : null;
+    for (const sib of siblings) {
+      const state = progress.get(sib.id, sourceKey);
+      if (state?.retry_at > nowSec || !sameAccount(eligible.get(sib.id), sib)) continue;
+      // Reuse a working backup only when this account also trusts it.
+      const bases = providerBaseUrls(sib);
+      if (!bases.length) continue;
+      credentials.set(sib.id, {
+        provider: sib,
+        baseUrl: (workingBase && bases.find(base => new URL(base).href === workingBase)) || bases[0],
+        authParams: `username=${encodeURIComponent(sib.username)}&password=${encodeURIComponent(decrypt(sib.password))}`,
+        failures: state?.failures || 0,
+        nextSeriesId: state?.next_series_id,
+      });
+    }
 
     const stateRows = db.prepare('SELECT series_remote_id, last_modified, synced_at FROM provider_series_state WHERE source_key = ?').all(sourceKey);
     const stateMap = new Map(stateRows.map(s => [Number(s.series_remote_id), s]));
 
-    const nowSec = Math.floor(Date.now() / 1000);
     const queue = [];
     const seen = new Map();
     let totalSeries = 0;
@@ -278,8 +364,8 @@ export async function syncSeriesEpisodes(providerId) {
     // written for, 403,763 rows carrying 87.6 MiB of metadata — which also
     // defeated the point of iterating instead of materializing. Two plain index
     // scans need no sort at all.
-    const passes = [[providerId]];
-    const otherSiblingIds = siblingProviderIds.filter(id => id !== providerId);
+    const passes = credentials.has(provider.id) ? [[provider.id]] : [];
+    const otherSiblingIds = [...credentials.keys()].filter(id => id !== provider.id);
     if (otherSiblingIds.length > 0) passes.push(otherSiblingIds);
 
     for (const ids of passes) {
@@ -297,7 +383,7 @@ export async function syncSeriesEpisodes(providerId) {
           if (meta.last_modified !== undefined && meta.last_modified !== null) lastModified = String(meta.last_modified);
           // Entries parsed from an M3U playlist have no Xtream API behind them;
           // get_series_info would fail on every sync, so never queue them.
-          if (meta.original_url) fromM3u = true;
+          if (meta.original_url && meta._catalog_source !== 'xtream') fromM3u = true;
         } catch { /* ignore malformed metadata */ }
         // Skip the row, not the series: a sibling may carry the same series as a
         // real Xtream entry that can be fetched.
@@ -355,37 +441,49 @@ export async function syncSeriesEpisodes(providerId) {
     for (const item of queue) {
       for (const candidate of item.candidates) queuedProviders.add(candidate.providerId);
     }
-    const failuresByProvider = new Map();
     const givenUpProviders = new Set();
-    const noteUpstreamFailure = providerId => {
-      const count = (failuresByProvider.get(providerId) || 0) + 1;
-      failuresByProvider.set(providerId, count);
-      if (count >= EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES) givenUpProviders.add(providerId);
-      return count;
+    const noteUpstreamFailure = credential => {
+      if (++credential.failures >= EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES) givenUpProviders.add(credential.provider.id);
+      return credential.failures;
     };
 
+    const budget = createEpisodeBudget(eligible, givenUpProviders);
+
+    // Resume after the last batch even if some early series always fail or
+    // become due again before a large catalog has been covered once.
+    const resumeId = credentials.get(provider.id)?.nextSeriesId;
+    const offset = resumeId ? Math.max(0, queue.findIndex(item => item.sid === resumeId)) : 0;
+    let resumeAt = queue.length;
     const worker = async () => {
-      while (cursor < queue.length) {
-        const item = queue[cursor++];
+      while (cursor < queue.length && !budget.exhausted && givenUpProviders.size < queuedProviders.size) {
+        const position = cursor++;
+        const item = queue[(offset + position) % queue.length];
         let attempted = false;
         let synced = false;
         for (const candidate of item.candidates) {
-          if (givenUpProviders.has(candidate.providerId)) continue;
+          if (!await budget.reserve(candidate.credential.provider)) {
+            if (budget.exhausted || givenUpProviders.size === queuedProviders.size) {
+              if (!attempted) resumeAt = Math.min(resumeAt, position);
+              break;
+            }
+            continue;
+          }
           attempted = true;
           try {
             const count = await fetchSeriesEpisodesOnce(sourceKey, item.sid, () =>
-              fetchSeriesEpisodes(candidate.credential.baseUrl, candidate.credential.authParams, item.sid, candidate.lastModified, applySeries)
+              fetchSeriesEpisodes(candidate.credential, item.sid, candidate.lastModified, applySeries)
             );
+            if (count === undefined) break; // account changed while in flight
             if (count === null) {
-              // A 200 carrying neither episodes nor info is an account failure,
+              // A 200 carrying an invalid episode list is an account failure,
               // so try another entitled account just as for an HTTP error.
-              noteUpstreamFailure(candidate.providerId);
+              noteUpstreamFailure(candidate.credential);
               continue;
             }
             episodeCount += count;
             processed++;
             synced = true;
-            failuresByProvider.set(candidate.providerId, 0);
+            candidate.credential.failures = 0;
             if (processed % 250 === 0) {
               console.info(`Episode sync progress (${sourceKey}): ${processed}/${queue.length} series`);
             }
@@ -398,7 +496,7 @@ export async function syncSeriesEpisodes(providerId) {
               console.debug(`Episode write failed for series ${item.sid}: ${formatDbError(e)}`);
               break;
             }
-            const count = noteUpstreamFailure(candidate.providerId);
+            const count = noteUpstreamFailure(candidate.credential);
             if (count <= EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES) {
               console.debug(`Episode fetch failed for series ${item.sid}: ${sanitizeErrorMessage(e)}`);
             }
@@ -411,7 +509,11 @@ export async function syncSeriesEpisodes(providerId) {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(EPISODE_SYNC_CONCURRENCY, queue.length) }, () => worker()));
+    // A failed eligibility read must not release the source lock under other workers.
+    const results = await Promise.allSettled(Array.from({ length: Math.min(EPISODE_SYNC_CONCURRENCY, queue.length) }, () => worker()));
+    const error = results.find(result => result.status === 'rejected');
+    if (error) throw error.reason;
+    abandoned += queue.length - cursor;
 
     if (processed > 0) clearChannelsCache();
     // Only a panel that refused every account on it is the panel's fault, and
@@ -431,8 +533,13 @@ export async function syncSeriesEpisodes(providerId) {
     if (dbFailures > 0) {
       console.warn(`Episode sync for provider ${provider.name}: ${dbFailures} write(s) lost to database contention`);
     }
+    resumeAt = Math.min(resumeAt, cursor);
+    const nextSeriesId = resumeAt < queue.length ? queue[(offset + resumeAt) % queue.length].sid : null;
+    if (nextSeriesId) console.info(`Episode sync for provider ${provider.id}: stopped after ${budget.requests} requests, continuing next sync`);
+
+    saveEpisodeProgress(provider.id, sourceKey, credentials, eligible, givenUpProviders, givenUp, nextSeriesId);
     return {
-      synced: processed, failed, abandoned, dbFailures, total: queue.length,
+      synced: processed, failed, abandoned, dbFailures, requests: budget.requests, total: queue.length,
       gaveUp: givenUp, gaveUpProviders: givenUpProviders.size,
     };
   } finally {

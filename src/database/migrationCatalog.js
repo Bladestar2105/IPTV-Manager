@@ -114,6 +114,14 @@ export function migrateSeriesEpisodes(db) {
         PRIMARY KEY (source_key, series_remote_id)
       );
 
+      CREATE TABLE IF NOT EXISTS provider_episode_sync (
+        provider_id INTEGER PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        next_series_id INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0
+      );
+
       CREATE TABLE IF NOT EXISTS series_episode_aliases (
         id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id >= 900000000 AND id < 1000000000),
         user_channel_id INTEGER NOT NULL,

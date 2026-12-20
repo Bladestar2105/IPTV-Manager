@@ -33,6 +33,32 @@ function browser(fetch = vi.fn()) {
   return { context, get, passwords };
 }
 
+test('Xtream links require an available password, including on legacy user responses', () => {
+  const { context, get } = browser();
+  context.copyToClipboard = vi.fn();
+  vm.runInContext(functions('renderXtreamCredentials', 'copyAllXtreamCredentials'), context);
+  const user = { username: 'test+user', plain_password: 'a&b+ #=?' };
+  context.renderXtreamCredentials(user);
+  for (const id of ['epg-url', 'm3u-link']) {
+    const url = new URL(get(id).value);
+    expect(url.searchParams.get('username')).toBe(user.username);
+    expect(url.searchParams.get('password')).toBe(user.plain_password);
+  }
+
+  for (const missing of [{}, { plain_password: '********' }, { ...user, has_client_password: false }]) {
+    context.renderXtreamCredentials({ username: 'other', ...missing });
+    for (const id of ['xtream-pass', 'epg-url', 'm3u-link']) expect(get(id).value).toBe('');
+    context.copyAllXtreamCredentials();
+    expect(context.copyToClipboard).not.toHaveBeenCalled();
+  }
+
+  context.renderXtreamCredentials({ username: 'restored', has_client_password: true, plain_password: '********' });
+  context.copyAllXtreamCredentials();
+  const [copied] = context.copyToClipboard.mock.calls[0];
+  expect(copied).toContain('/xmltv.php?username=restored&password=********');
+  expect(copied).toContain('/get.php?username=restored&password=********&type=m3u_plus&output=ts');
+});
+
 test('client diagnostics omit private dashboard query strings and fragments', async () => {
   const { context } = browser();
   context.window.location.href = 'https://manager.test/ui/?token=private#private';

@@ -214,3 +214,11 @@ export function isClientManifest(contentType = '', url = '') {
   if (/dash\+xml/i.test(contentType) || /\.mpd(?:[?#]|$)/i.test(url)) return 'dash';
   return null;
 }
+
+export function sniffClientManifest(prefix) {
+  const start = prefix.toString('utf8', 0, 10).trimStart();
+  // The range probe reads eight bytes. A UTF-8 BOM leaves only "#EXTM".
+  if (start.startsWith('#EXTM3U') || start === '#EXTM' || start === '#EXTM3') return 'hls';
+  if (/^<(?:MPD|\?xml)\b/i.test(start)) return 'dash';
+  return null;
+}

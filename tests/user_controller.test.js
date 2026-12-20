@@ -75,6 +75,16 @@ describe('User credential visibility for admins', () => {
 
         const payload = res.json.mock.calls[0]?.[0] || [];
         const found = payload.find(u => u.plain_password === 'visible_for_admin');
-        expect(found).toBeTruthy();
+        expect(found.has_client_password).toBe(true);
+    });
+
+    it('does not advertise web passwords that client authentication would trim', () => {
+        const username = `client_space_${Date.now()}`;
+        db.prepare('INSERT INTO users (username, password, plain_password) VALUES (?, ?, ?)')
+            .run(username, 'hashedpw', encrypt('web password '));
+        const res = { json: vi.fn() };
+        userController.getUsers({ user: { is_admin: true } }, res);
+        expect(res.json.mock.calls[0][0].find(u => u.username === username))
+            .toMatchObject({ has_client_password: false, plain_password: '********' });
     });
 });

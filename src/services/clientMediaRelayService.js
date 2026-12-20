@@ -1,5 +1,6 @@
 import { PassThrough, Readable, pipeline } from 'node:stream';
 import { createMp4PrivacyTransform, rewriteMp4Metadata } from '../utils/clientMp4.js';
+import { sniffClientManifest } from '../utils/clientManifests.js';
 import { discardBody, fetchSafe, readBodyWithLimit } from '../utils/network.js';
 import { createUpstreamContext } from '../utils/clientCookies.js';
 
@@ -18,6 +19,11 @@ function knownMatroska(response, url) {
 }
 const METADATA = new Set(['moov', 'moof', 'pssh', 'meta', 'dref', 'stsd', 'hdlr', 'rmra', 'rmda', 'rdrf', 'cmov']);
 const unsafe = () => new Error('Unable to inspect upstream media range safely');
+// A manifest cannot be rewritten safely once the player requests slices of
+// its original bytes. Refuse it before forwarding any signed segment URLs.
+function validateMediaPrefix(prefix) {
+  if (sniffClientManifest(prefix)) throw unsafe();
+}
 function contentRange(response) {
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
   if (!match) throw unsafe();
@@ -36,7 +42,7 @@ function privacyStream(response, mapUrl, signal, isMp4 = false) {
     _read(size) {
       if (!started) {
         started = true;
-        const transform = createMp4PrivacyTransform((url, options) => mapUrl(url, options, response), { isMp4 });
+        const transform = createMp4PrivacyTransform((url, options) => mapUrl(url, options, response), { isMp4, validatePrefix: validateMediaPrefix });
         pipeline(response.body, transform, this, () => {});
       }
       super._read(size);
@@ -159,6 +165,10 @@ export async function prepareClientMediaResponse(upstream, { url = upstream.url,
         while (position <= range.end) {
           if (++boxes > 4096 || range.total-position < 8) throw unsafe();
           let header = await probe(position, position+7);
+          if (position === 0 && sniffClientManifest(header)) {
+            controller.abort(unsafe());
+            throw signal.reason;
+          }
           const type = header.toString('latin1',4,8);
           if (position === 0 && !/^[\x20-\x7e]{4}$/.test(type)) {
             if (isMp4) throw unsafe();

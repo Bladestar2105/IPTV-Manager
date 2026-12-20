@@ -3,8 +3,12 @@ import { spawn } from 'child_process';
 import db from '../database/db.js';
 import streamManager from '../services/streamManager.js';
 import { providerSourceKey, sanitizeErrorMessage } from '../utils/helpers.js';
+import { playlistMediaUrl } from '../utils/playlistChannel.js';
+import { providerBaseUrls } from '../utils/providerUrls.js';
+import { decrypt } from '../utils/crypto.js';
 import { fetchSafe, discardBody, readBodyWithLimit } from '../utils/network.js';
 import { isMp4Prefix, isTransportStreamPrefix, TRANSPORT_PREFIX_BYTES } from '../utils/clientMp4.js';
+import { isClientManifest, sniffClientManifest } from '../utils/clientManifests.js';
 import { validateClientTtml } from '../utils/clientTtml.js';
 import { createClientResourceUrl } from '../services/clientResourceService.js';
 import { withUpstreamCookies } from '../utils/clientCookies.js';
@@ -64,7 +68,9 @@ export function getChannel(streamId, userId) {
       WHERE uc.id = ? AND cat.user_id = ?
     `);
     }
-    return stmts.getChannel.get(streamId, userId);
+    const channel = stmts.getChannel.get(streamId, userId);
+    if (channel) channel.playlist_url = playlistMediaUrl(channel);
+    return channel;
 }
 
 export function getStat(channelId) {
@@ -185,17 +191,24 @@ export function parseProviderBackupUrls(value) {
     }
 }
 
-export function getProviderCandidates(userId, originalProvider) {
-    const normalizedOriginal = originalProvider.id ? originalProvider : {
-        id: originalProvider.provider_id,
-        url: originalProvider.provider_url,
-        username: originalProvider.provider_user,
-        password: originalProvider.provider_pass,
-        backup_urls: originalProvider.backup_urls,
-        user_agent: originalProvider.user_agent,
-        max_connections: originalProvider.provider_max_connections,
-        timeshift_timezone: originalProvider.timeshift_timezone
+function channelProvider(channel) {
+    return {
+        id: channel.provider_id,
+        url: channel.provider_url,
+        username: channel.provider_user,
+        password: channel.provider_pass,
+        backup_urls: channel.backup_urls,
+        user_agent: channel.user_agent,
+        max_connections: channel.provider_max_connections,
+        timeshift_timezone: channel.timeshift_timezone
     };
+}
+
+export function getProviderCandidates(userId, originalProvider) {
+    const normalizedOriginal = originalProvider.id ? originalProvider : channelProvider(originalProvider);
+    // The playlist fixes both the media address and its account. Charging a
+    // pool slot to another account would bypass this provider's stream limit.
+    if (originalProvider.playlist_url) return [normalizedOriginal];
     const categoryOwnerId = Number(originalProvider.category_owner_id);
     const providerOwnerId = Number(originalProvider.provider_owner_id);
     const explicitCrossOwner = Number(originalProvider.granted_by_admin) === 1 &&
@@ -341,12 +354,12 @@ export async function sendPlaybackDocument(res, upstream) {
 
 // Inspect the first box header, extending only ambiguous TS prefixes to three
 // packet headers. Restore all bytes so continuous TS keeps its original socket.
-async function playbackMediaPrefix(req, res, upstream) {
+async function playbackMediaPrefix(req, res, upstream, initialBytes = 8) {
   const body = upstream.body;
   if (!body?.read || !body.once) return Buffer.alloc(0);
   return new Promise((resolve, reject) => {
     let timer;
-    let needed = 8;
+    let needed = initialBytes;
     const finish = (error, prefix = Buffer.alloc(0)) => {
       clearTimeout(timer);
       for (const [target, event, listener] of listeners) target?.off?.(event, listener);
@@ -358,7 +371,7 @@ async function playbackMediaPrefix(req, res, upstream) {
         const prefix = body.read(needed);
         if (prefix !== null) {
           body.unshift(prefix);
-          if (needed === 8 && prefix.length >= 8 && prefix[0] === 0x47 && isMp4Prefix(prefix)) {
+          if (needed === initialBytes && prefix.length >= 8 && prefix[0] === 0x47 && isMp4Prefix(prefix)) {
             needed = TRANSPORT_PREFIX_BYTES;
             read();
           } else finish(null, prefix);
@@ -377,7 +390,17 @@ async function playbackMediaPrefix(req, res, upstream) {
   });
 }
 
-export async function preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId, providerId, channelName, connectionId, releaseSession }) {
+export async function inspectPlaybackResponse(req, res, upstream, sourceUrl, playlistUrl) {
+  const kind = isClientManifest(upstream.headers.get('content-type'), upstream.url || sourceUrl);
+  // A range may begin mid-file. The resource relay checks the actual start.
+  if (kind || !playlistUrl || upstream.status === 206) return { kind };
+  // A signed playlist URL may have no extension and serve HLS as generic
+  // bytes. Read enough for a UTF-8 BOM and #EXTM3U, reusing the media check.
+  const mediaPrefix = await playbackMediaPrefix(req, res, upstream, 10);
+  return { kind: sniffClientManifest(mediaPrefix), mediaPrefix };
+}
+
+export async function preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId, providerId, channelName, connectionId, releaseSession, mediaPrefix }) {
   if (req.aborted || res.destroyed) {
     discardBody(upstream);
     throw new Error('Media client disconnected');
@@ -386,7 +409,7 @@ export async function preparePlaybackMedia(req, res, user, upstream, { headers, 
   const mp4 = /^(?:video|audio|application)\/mp4(?:;|$)/i.test(type) ||
     ((!type || /^application\/octet-stream(?:;|$)/i.test(type)) && /\.(?:mp4|m4s|m4a|m4v|cmfv|cmfa)(?:[?#]|$)/i.test(sourceUrl || ''));
   if (!mp4 && upstream.status !== 206) {
-    const prefix = await playbackMediaPrefix(req, res, upstream);
+    const prefix = mediaPrefix ?? await playbackMediaPrefix(req, res, upstream);
     if (isTransportStreamPrefix(prefix) || !isMp4Prefix(prefix)) return upstream;
   }
   const context = withUpstreamCookies(headers, upstream, sourceUrl);
@@ -508,16 +531,16 @@ export function buildStreamHeaders(userAgent, metadata, label) {
   return { headers, meta };
 }
 
-export function buildBackupUrls(backupUrls, buildUrl, label) {
-  if (!backupUrls) return [];
+export function buildXtreamPlaybackUrls(provider, type, path) {
+  // Never append account credentials to a direct catalog URL's query string.
+  const credentials = `${encodeURIComponent(provider.username)}/${encodeURIComponent(decrypt(provider.password))}`;
+  const [remoteUrl, ...backupStreamUrls] = providerBaseUrls(provider).map(base => `${base}/${type}/${credentials}/${path}`);
+  return { remoteUrl, backupStreamUrls };
+}
 
-  try {
-    const backups = JSON.parse(backupUrls);
-    return backups.map(bUrl => buildUrl(bUrl.replace(/\/+$/, '')));
-  } catch(e) {
-    console.warn(`Failed to parse backup_urls (${label}):`, e.message);
-    return [];
-  }
+export function buildPlaybackUrls(channel, type, extension, prefix = '') {
+  if (channel.playlist_url && type !== 'timeshift') return { remoteUrl: channel.playlist_url, backupStreamUrls: [] };
+  return buildXtreamPlaybackUrls(channelProvider(channel), type, `${prefix}${channel.remote_stream_id}.${extension}`);
 }
 
 export function formatTrackLabel(language, codec, fallback) {

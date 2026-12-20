@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import streamManager from '../services/streamManager.js';
 import { getXtreamUser } from '../services/authService.js';
-import { redactUrl } from '../utils/helpers.js';
+import { sanitizeErrorMessage } from '../utils/helpers.js';
 import { readBodyWithLimit } from '../utils/network.js';
 import { resolveBudget } from '../utils/env.js';
 import { decrypt } from '../utils/crypto.js';
@@ -16,11 +16,12 @@ import { isArchiveProgram } from '../utils/archive.js';
 import {
   attachResponseCleanup,
   attachStreamHeartbeat,
-  buildBackupUrls,
+  buildPlaybackUrls,
   buildStreamHeaders,
   createSafeCleanup,
   fetchWithBackups,
   getChannel,
+  inspectPlaybackResponse,
   preparePlaybackMedia,
   recordStreamStat,
   reserveChannelSession,
@@ -79,13 +80,7 @@ export const proxyMpd = async (req, res) => {
         if (!await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: false })) return;
 
         ({ headers } = buildStreamHeaders(channel.user_agent, channel.metadata, 'MPD'));
-        channel.provider_pass = decrypt(channel.provider_pass);
-        const base = channel.provider_url.replace(/\/+$/, '');
-        upstreamUrl = `${base}/live/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.mpd`;
-
-        backupStreamUrls = buildBackupUrls(channel.backup_urls, (bBase) => {
-            return `${bBase}/live/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.mpd`;
-        }, 'MPD');
+        ({ remoteUrl: upstreamUrl, backupStreamUrls } = buildPlaybackUrls(channel, 'live', 'mpd'));
     }
 
     if (usesOriginalUrl && !await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: false })) return;
@@ -182,8 +177,8 @@ export const proxyLive = async (req, res) => {
 
     const wantsTranscode = (req.query.transcode === 'true');
 
-    // Plain HLS playlists defer capacity accounting to their media resource requests.
-    if (reqExt !== 'm3u8' || wantsTranscode) {
+    // A fixed playlist URL may serve a continuous stream even on the HLS route.
+    if (reqExt !== 'm3u8' || wantsTranscode || channel.playlist_url) {
         if (!await reserveChannelSession(connectionId, user, channel, req, res, channel.name, {
           cleanupUser: true,
           dedupe: wantsTranscode,
@@ -193,16 +188,8 @@ export const proxyLive = async (req, res) => {
 
     recordStreamStat(channel.provider_channel_id, 'Live');
 
-    channel.provider_pass = decrypt(channel.provider_pass);
-
     const remoteExt = (!wantsTranscode && ['m3u8', 'mp3', 'aac'].includes(reqExt)) ? reqExt : 'ts';
-
-    const base = channel.provider_url.replace(/\/+$/, '');
-    const remoteUrl = `${base}/live/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.${remoteExt}`;
-
-    const backupStreamUrls = buildBackupUrls(channel.backup_urls, (bBase) => {
-        return `${bBase}/live/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${channel.remote_stream_id}.${remoteExt}`;
-    }, 'Live');
+    const { remoteUrl, backupStreamUrls } = buildPlaybackUrls(channel, 'live', remoteExt);
 
     const { headers: fetchHeaders } = buildStreamHeaders(channel.user_agent, channel.metadata, 'Live');
 
@@ -221,13 +208,14 @@ export const proxyLive = async (req, res) => {
         successfulUrl = result.successfulUrl;
         selectedUrl = result.selectedUrl;
     } catch(e) {
-        console.error(`Stream proxy error: ${e.message} for ${redactUrl(remoteUrl)}`);
+        console.error(`Stream proxy error: ${sanitizeErrorMessage(e)} for ${sanitizeErrorMessage(remoteUrl)}`);
         streamManager.localStreams.delete(connectionId);
         cleanup();
         return res.sendStatus(502);
     }
 
-    const manifestKind = isClientManifest(upstream.headers.get('content-type'), upstream.url || successfulUrl) || (reqExt === 'm3u8' ? 'hls' : null);
+    const { kind, mediaPrefix } = await inspectPlaybackResponse(req, res, upstream, successfulUrl, channel.playlist_url);
+    const manifestKind = kind || (!channel.playlist_url && reqExt === 'm3u8' ? 'hls' : null);
     if (manifestKind) {
       const text = await readManifest(upstream);
       const baseUrl = upstream.url || successfulUrl;
@@ -251,7 +239,7 @@ export const proxyLive = async (req, res) => {
     }
 
     if (await sendPlaybackDocument(res, upstream)) { cleanup(); return; }
-    upstream = await preparePlaybackMedia(req, res, user, upstream, { headers: fetchHeaders, sourceUrl: selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: channel.name, connectionId, releaseSession: cleanup });
+    upstream = await preparePlaybackMedia(req, res, user, upstream, { headers: fetchHeaders, sourceUrl: selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: channel.name, connectionId, releaseSession: cleanup, mediaPrefix });
     if (!upstream) return;
     await streamManager.cleanupSession(user.id, req.ip, channel.name, channel.provider_id, connectionId);
     res.setHeader(
@@ -409,9 +397,6 @@ export const proxyTimeshift = async (req, res) => {
     const wantsTranscode = outputMp4 || (req.path.endsWith('.ts') && req.query.transcode === 'true');
     if (!await reserveChannelSession(connectionId, user, channel, req, res, sessionName, { dedupe: wantsTranscode })) return;
 
-    channel.provider_pass = decrypt(channel.provider_pass);
-
-    const base = channel.provider_url.replace(/\/+$/, '');
     const reqExt = req.path.endsWith('.m3u8') ? 'm3u8' : 'ts';
     const upstreamStart = epochStart === null
       ? start
@@ -420,11 +405,7 @@ export const proxyTimeshift = async (req, res) => {
       streamManager.remove(connectionId);
       return res.sendStatus(400);
     }
-    const remoteUrl = `${base}/timeshift/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${durationNumber}/${upstreamStart}/${channel.remote_stream_id}.${reqExt}`;
-
-    const backupStreamUrls = buildBackupUrls(channel.backup_urls, (bBase) => {
-        return `${bBase}/timeshift/${encodeURIComponent(channel.provider_user)}/${encodeURIComponent(channel.provider_pass)}/${durationNumber}/${upstreamStart}/${channel.remote_stream_id}.${reqExt}`;
-    }, 'Timeshift');
+    const { remoteUrl, backupStreamUrls } = buildPlaybackUrls(channel, 'timeshift', reqExt, `${durationNumber}/${upstreamStart}/`);
 
     const { headers } = buildStreamHeaders(channel.user_agent, channel.metadata, 'Timeshift');
 

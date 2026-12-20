@@ -141,6 +141,7 @@ async function run() {
 
   const adminUsername = `pw_admin_${Date.now()}`;
   const userUsername = `pw_user_${Date.now()}`;
+  const clientUsername = `pw_client_${Date.now()}`;
   const adminPassword = 'AdminPassword123!';
   const userPassword = 'UserPassword123!';
   const passwordHash = await bcrypt.hash(adminPassword, 4);
@@ -149,9 +150,10 @@ async function run() {
   db.prepare('INSERT INTO admin_users (username, password, is_active) VALUES (?, ?, 1)')
     .run(adminUsername, passwordHash);
   const userId = db.prepare(`
-    INSERT INTO users (username, password, provider_access, webui_access)
-    VALUES (?, ?, 0, 1)
-  `).run(userUsername, userPasswordHash).lastInsertRowid;
+    INSERT INTO users (username, password, plain_password, provider_access, webui_access)
+    VALUES (?, ?, ?, 0, 1)
+  `).run(userUsername, userPasswordHash, encrypt(userPassword)).lastInsertRowid;
+  db.prepare('INSERT INTO users (username, password) VALUES (?, ?)').run(clientUsername, userPasswordHash);
   const providerName = `Playwright Provider ${Date.now()}`;
   const providerId = Number(db.prepare(`
     INSERT INTO providers (name, url, username, password, user_id)
@@ -404,7 +406,36 @@ async function run() {
 
     const userRow = adminPage.locator('#user-list li').filter({hasText: userUsername});
     await userRow.waitFor({state: 'visible', timeout: 15000});
+    const clientRow = adminPage.locator('#user-list li').filter({hasText: clientUsername});
     await userRow.getByText(userUsername, {exact: false}).first().click();
+    await adminPage.locator('#tab-xtream-btn').click();
+    await adminPage.locator('[data-toggle-password="xtream-pass"]').click();
+    await clientRow.getByText(clientUsername, {exact: false}).click();
+    const notice = adminPage.locator('#xtream-password-unavailable');
+    await assertVisible(notice, 'Missing client password must show recovery instructions');
+    const secretFields = adminPage.locator('#xtream-pass, #epg-url, #m3u-link');
+    const actions = adminPage.locator('#tab-xtream fieldset button');
+    if (await secretFields.evaluateAll(fields => fields.some(field => field.value || !field.matches(':disabled'))) ||
+        await actions.evaluateAll(buttons => buttons.length !== 5 || buttons.some(button => !button.matches(':disabled')))) {
+      throw new Error('Unavailable credentials must be cleared and disabled');
+    }
+    await clientRow.locator('button[aria-label="Edit User"]').click();
+    await waitForModal(adminPage, 'edit-user-modal');
+    const restoredPassword = 'Restored&+?123';
+    await adminPage.locator('#edit-user-password').fill(restoredPassword);
+    await adminPage.locator('#edit-user-form button[type="submit"]').click();
+    await assertHidden(notice, 'Resetting the password must refresh the selected user');
+    const playlist = new URL(await adminPage.locator('#m3u-link').inputValue());
+    if (playlist.searchParams.get('username') !== clientUsername || playlist.searchParams.get('password') !== restoredPassword) {
+      throw new Error('Password reset must regenerate the playlist link');
+    }
+    await userRow.getByText(userUsername, {exact: false}).first().click();
+    if (await adminPage.locator('#xtream-pass').inputValue() !== userPassword ||
+        await adminPage.locator('#xtream-pass').getAttribute('type') !== 'password' ||
+        await actions.evaluateAll(buttons => buttons.some(button => button.matches(':disabled')))) {
+      throw new Error('Switching users must restore copy actions and hide the password');
+    }
+    await adminPage.locator('#tab-channels-btn').click();
     await adminPage.locator(`#channel-provider-select option[value="${providerId}"]`)
       .waitFor({state: 'attached', timeout: 15000});
     await adminPage.locator('#channel-provider-select').selectOption(String(providerId));

@@ -17,7 +17,6 @@ vi.mock('../../src/controllers/streamControllerHelpers.js', async original => ({
   ...(await original()),
   getChannel: () => ({ ...state.channel }), getSeriesEpisode: () => ({ ...state.episode }),
   buildStreamHeaders: () => ({ headers: { ...state.headers }, meta: state.meta }),
-  buildBackupUrls: () => ['https://backup.example/manifest.mpd'],
   reserveChannelSession: async () => true, reserveProviderSession: async () => ({ ...state.episode }),
   shareGuestAllowed: () => true, recordStreamStat: vi.fn(), createSafeCleanup: () => vi.fn(),
 }));
@@ -32,9 +31,10 @@ const response = (url, status = 200) => ({ url, status, ok: status === 200,
 beforeEach(() => {
   vi.clearAllMocks();
   state.fetchSafe.mockReset();
-  state.channel = { id: 1, user_channel_id: 1, provider_channel_id: 10, remote_stream_id: 99,
+  const backup_urls = JSON.stringify(['https://backup.example']);
+  state.channel = { id: 1, user_channel_id: 1, provider_channel_id: 10, remote_stream_id: 99, backup_urls,
     name: 'Channel', stream_type: 'movie', provider_id: 3, provider_url: 'https://primary.example', provider_user: 'u', provider_pass: 'p', mime_type: 'mp4' };
-  state.episode = { id: 3, user_channel_id: 1, remote_episode_id: 99, series_name: 'Series',
+  state.episode = { id: 3, user_channel_id: 1, remote_episode_id: 99, series_name: 'Series', backup_urls,
     url: 'https://primary.example', username: 'u', password: 'p', container_extension: 'mp4' };
   state.headers = { Authorization: 'Bearer configured-secret', 'X-Api-Key': 'configured-key', Cookie: 'session=one' };
   state.meta = {};
@@ -177,6 +177,29 @@ describe('manifest failover credential origin', () => {
       .toMatchObject({ selectedUrl: 'https://backup.example/manifest.mpd', successfulUrl: 'https://redirect.example/final.mpd' });
   });
 
+  it.each([
+    ['proxyLive', 'live/u/p/99.m3u8'],
+    ['proxyMpd', 'live/u/p/99.mpd'],
+    ['proxyTimeshift', 'timeshift/u/p/60/2026-10-18:10-00/99.m3u8'],
+    ['proxyMovie', 'movie/u/p/99.mp4'],
+    ['proxySeries', 'series/u/p/99.mp4'],
+  ])('%s only sends Xtream paths to panel bases when the primary is a signed playlist', async (method, path) => {
+    state.channel.provider_url = state.episode.url = 'https://playlist.example/list?token=private';
+    state.channel.backup_urls = state.episode.backup_urls = JSON.stringify([
+      'https://mirror.example/list?token=second', 'https://one.example/panel/', 'https://two.example',
+    ]);
+    state.fetchSafe.mockResolvedValueOnce(response('https://one.example/failed', 503))
+      .mockResolvedValueOnce(response('https://two.example/success'));
+    const req = { params: { stream_id: '1', episode_id: '1', duration: '60', start: '2026-10-18:10-00' },
+      path: '/live/user/pass/1.m3u8', query: {}, headers: {}, on: vi.fn() };
+    const res = { setHeader: vi.fn(), send: vi.fn(), sendStatus: vi.fn(), once: vi.fn() };
+    await controllers[method](req, res);
+    expect(res.sendStatus).not.toHaveBeenCalled();
+    expect(state.fetchSafe.mock.calls.map(([url]) => url)).toEqual([
+      `https://one.example/panel/${path}`, `https://two.example/${path}`,
+    ]);
+  });
+
   it.each(['proxyLive', 'proxyMpd', 'proxyTimeshift', 'proxyMovie', 'proxySeries'].flatMap(method => [
     [method, 'https://backup.example/manifest.mpd'], [method, 'https://redirect.example/final.mpd'],
   ]))('%s binds descendants to the selected backup when the response URL is %s', async (method, finalUrl) => {
@@ -191,7 +214,9 @@ describe('manifest failover credential origin', () => {
     expect(state.createResource).toHaveBeenCalled();
     const [, , mappedUrl, context] = state.createResource.mock.calls[0];
     expect(new URL(mappedUrl).origin).toBe(new URL(finalUrl).origin);
-    expect(context.headerOrigin).toBe('https://backup.example/manifest.mpd');
+    const selectedUrl = state.fetchSafe.mock.calls[1][0];
+    expect(new URL(selectedUrl).origin).toBe('https://backup.example');
+    expect(context.headerOrigin).toBe(selectedUrl);
     const sameOrigin = new Headers(upstreamRequestHeaders(context, 'https://backup.example/segments/chunk.m4s'));
     // Series currently configures only a user agent, while the other flows carry provider headers.
     if (method !== 'proxySeries') {

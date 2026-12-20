@@ -433,6 +433,26 @@ lock.
   MaxMind checksum files first and skips the heavy `geoip-lite` updater when
   the local GeoIP database is already current.
 
+## Background episode downloads
+
+After a complete Xtream catalog sync, Manager can fetch episode details for
+M3U exports. Disable **Sync series episodes** in the provider sync settings
+to skip these downloads. The following limits apply to background work.
+Interactive client requests remain independent.
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `EPISODE_SYNC_MAX_REQUESTS_PER_RUN` | `1000` | Maximum requests per source and run, including attempts through other accounts. Range 1–100000. |
+| `EPISODE_SYNC_MIN_INTERVAL_MS` | `250` | Minimum time between request starts in a run. Range 1–60000 ms. At most three requests can be in flight. |
+| `EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES` | `5` | Consecutive upstream failures before pausing an account, including failures from previous runs. Minimum 1. |
+| `EPISODE_SYNC_GIVE_UP_COOLDOWN_SECONDS` | `1800` | Pause in seconds. Range 60–21600. If every queued account reaches the threshold, the entire source pauses. |
+
+Large catalogs continue during later successful syncs. For example, 2,500
+new series with one request each require three runs at the default limit.
+Manager remembers progress and pauses across restarts. A successful fetch
+resets the account's failure count. Local database errors do not count as
+provider failures. Requests already in flight can finish after a pause starts.
+
 ## EPG Downloads
 
 EPG history retention is at least seven days and automatically grows to the
@@ -484,24 +504,6 @@ repeated manual refreshes. Upstream account/IP quotas can include other clients.
 Clearing EPG data does not reset the download cooldown; use an explicit manual
 refresh if an immediate refill is required.
 
-- `EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES`: How many consecutive *upstream*
-  failures stop an episode sync for one provider account. Defaults to `25`,
-  minimum `5`. A panel that stops answering `get_series_info` does not recover
-  within one run, and a queue can hold tens of thousands of series. The count is
-  per account, not per panel: several provider rows commonly share one panel,
-  and an account whose subscription lapsed fails every request while the panel
-  itself is healthy. Its series are skipped for the rest of the run and the
-  other accounts continue. A local write failure never counts — it says the
-  database is the problem, not the panel.
-- `EPISODE_SYNC_GIVE_UP_COOLDOWN_SECONDS`: How long a panel stays off limits
-  after a run gave up on it — that is, after *every* provider account on that
-  panel hit the limit above. **In seconds**, unlike its neighbours here.
-  Defaults to `1800` (30 minutes), minimum `60`, maximum `21600` (6 hours): the
-  cooldown is a lease nobody renews, it survives restarts and can only be waited
-  out, so a value entered in milliseconds by habit must not cost weeks of
-  episode syncs.
-  Without the cooldown each provider row takes the freed lock in turn and spends
-  its own full failure budget against the same dead host.
 - `EPG_STAGE_SWEEP_INTERVAL_MS`: How often the primary looks for the leftovers
   of a killed EPG import — staging tables and an `epg_sources.is_updating` flag
   nothing will clear. Defaults to `3600000` (1 hour), minimum `60000`. Imports
@@ -563,11 +565,30 @@ Keep runtime files out of Git and Docker build context:
 - `temp_*`
 - `temp_uploads/`
 
-## Backup OTP portability
+## Backup portability
+
+System exports have the same limits as imports. The encrypted file can be
+at most 50 MiB and the uncompressed JSON at most 200 MiB. For a larger
+installation, export individual users where possible. Individual exports
+only include providers owned by the selected user, so they omit unowned
+providers.
+
+Protect the archive and use a strong, unique archive password. Anyone who
+can decrypt a new export can read the included client passwords, provider
+credentials and OTP secrets. On import, Manager checks each available
+client password against the login hash and encrypts the copy with the
+destination installation key. Existing users retain their credentials.
+
+Older client password copies require the original installation key. A
+missing or invalid copy leaves the login hash intact. The optional copy
+check skips bcrypt costs above 12 unless the destination's `BCRYPT_ROUNDS`
+is at least that high. Client login also trims leading and trailing spaces.
+If the admin interface cannot generate client links, set the user's password
+again without surrounding whitespace.
 
 New password-encrypted system exports carry portable OTP secrets inside the
 archive and encrypt them with the destination installation key on import.
-Keep the archive password private. Older exports with enabled OTP are accepted
+Older exports with enabled OTP are accepted
 only if their OTP ciphertext can be decrypted on the importing installation;
 otherwise import returns `otp_secret_unavailable` and rolls back. Re-export on
 the source installation after upgrading to move those accounts to another key.

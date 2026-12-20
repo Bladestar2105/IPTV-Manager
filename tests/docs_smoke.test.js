@@ -61,6 +61,10 @@ describe('documentation smoke checks', () => {
       'STREAM_INACTIVITY_TIMEOUT_MS',
       'CLUSTER_WORKERS',
       'IS_SCHEDULER',
+      'EPISODE_SYNC_MAX_REQUESTS_PER_RUN',
+      'EPISODE_SYNC_MIN_INTERVAL_MS',
+      'EPISODE_SYNC_MAX_CONSECUTIVE_FAILURES',
+      'EPISODE_SYNC_GIVE_UP_COOLDOWN_SECONDS',
       'MAXMIND_LICENSE_KEY',
     ].forEach((envVar) => {
       expect(configuration).toContain(`\`${envVar}\``);

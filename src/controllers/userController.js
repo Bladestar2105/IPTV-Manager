@@ -27,7 +27,7 @@ export const getUsers = (req, res) => {
   try {
     if (!req.user.is_admin) return res.status(403).json({error: 'Access denied'});
     // Build the response without retaining a second array of database rows.
-    const stmt = db.prepare('SELECT id, username, password, plain_password, is_active, webui_access, provider_access, hdhr_enabled, hdhr_token, max_connections, expiry_date, allowed_countries, notes FROM users ORDER BY id');
+    const stmt = db.prepare('SELECT id, username, plain_password, is_active, webui_access, provider_access, hdhr_enabled, hdhr_token, max_connections, expiry_date, allowed_countries, notes FROM users ORDER BY id');
     const result = [];
 
     for (const u of stmt.iterate()) {
@@ -40,10 +40,14 @@ export const getUsers = (req, res) => {
             }
         }
 
+        // Client authentication trims its input. A web password with outer
+        // whitespace cannot authenticate the corresponding playlist links.
+        const usable = Boolean(plainPassword) && plainPassword.trim() === plainPassword;
         result.push({
             id: u.id,
             username: u.username,
-            plain_password: plainPassword || '********',
+            plain_password: usable ? plainPassword : '********',
+            has_client_password: usable,
             is_active: u.is_active,
             webui_access: u.webui_access,
             provider_access: u.provider_access ? 1 : 0,
