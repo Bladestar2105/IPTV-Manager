@@ -57,6 +57,10 @@ video {
   background: url('logo.png') center / contain no-repeat;
 }
 #player-status:not(:empty) + #player-idle { display: none; }
+#playback-play {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  min-height: 48px; min-width: 120px; z-index: 15;
+}
 #compatibility-info:not(:empty) {
   position: absolute; top: 40px; left: 10px;
   padding: 4px 8px; background: #080a10dc; border-radius: 6px;
