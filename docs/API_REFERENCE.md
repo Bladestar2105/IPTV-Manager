@@ -21,6 +21,53 @@ matching `player_session` cookie for six hours. The browser needs both.
 The cookie has `HttpOnly` and `SameSite=Strict`. The `Secure` attribute
 depends on the [request protocol and proxy trust](CONFIGURATION.md#https-and-player-sessions).
 
+### Web Player devices
+
+These endpoints require HTTPS except for local development on loopback.
+Use same-origin JSON POSTs with the browser's Origin header. Session and
+pairing secrets are HttpOnly cookies. Times are Unix seconds. Only active
+normal users with Web UI access can sign in or approve. Admins keep the
+existing Manager launcher.
+
+| Request | Contract |
+| --- | --- |
+| `POST /api/player/login` | Send `username`, `password`, optional `otp_code`, `label` (up to 64 characters) and boolean `remember`. Responds with `success` and a player cookie. A required OTP yields 401 with `require_otp`. |
+| `GET /api/player/session` | Returns the signed-in user's `id`, `username` and `expires_at`, or 401. |
+| `POST /api/player/logout` | Send an empty object to revoke the current device and clear its cookie. |
+| `POST /api/player/pair` | Send optional `label` and `remember`. Returns `code`, a PNG data URL in `qr`, `origin`, `expires_at` and `expires_in`. The eight-character code expires in five minutes. |
+| `POST /api/player/poll` | Send `code` with the initiating browser's pairing cookie at most once per three seconds. Honor 429 and Retry-After. The status is `pending`, `denied`, `expired` or `approved`. Approval sets a player cookie exactly once. |
+| `POST /api/player/cancel` | Send `code` in the initiating browser. Regenerating also cancels its old request. |
+| `POST /api/player/verify` | Manager bearer JWT required. Send `code` to bind the request to this account and preview the target and lifetime. |
+| `POST /api/player/approve` | Same verified account and current MFA required. Send `code` and boolean `approve` after the user checks the screen. |
+| `GET /api/player/devices` | Manager bearer JWT required. Returns the user's device IDs, labels, last use, expiry and remember flag. |
+| `POST /api/player/revoke` | Manager bearer JWT required. Send the selected device's `id`. |
+
+The standalone player opens `/player.html` without credentials. The literal
+`token=device` selects device-cookie authentication for the player catalog,
+schedule, series details and playback paths. This marker grants nothing by
+itself. Resource grants are scoped to this device. A player cookie does not
+authorize Manager routes. Use the existing launcher for legacy clients.
+
+### Web Player live video
+
+| Request | Contract |
+| --- | --- |
+| `POST /api/player/compatibility` | Same-origin JSON with numeric `channelId` (user channel), `profile` of `original` or `720p`, optional zero-based `audioTrack` (0–31) and `token` of `device` or a temporary player token with the matching cookie. Legacy username/password players can supply those two fields instead. |
+| `GET /player/compatibility/:id/:file` | Only `index.m3u8` or `part<number>.ts` from the generated playlist. Every request needs the same authorized browser, an active lease, a valid channel assignment and current provider access. |
+| `POST /player/compatibility/:id/stop` | Send an empty JSON object from the same origin. Releases the worker and stream slot. Returns 204. |
+
+The start response contains `id`, `manifest`, `profile` and `audioTracks`.
+All generated resources are private and non-cacheable. Failures include
+400 for invalid options, 401/403 for authorization, 404 for missing channels
+or files, 409/415 for incompatible sources, 410 for stopped workers, 429
+for capacity and 502/503/504 for upstream, encoder or startup failures.
+An opt-in direct TS request can include `browser_video=avc` or `hevc`.
+Manager signals a recognized incompatible video codec with 415 before
+streaming. No new conversion is started by a GET. See
+[profiles and limits](CONFIGURATION.md#live-video-conversion).
+
+### Password changes
+
 A normal-user password change updates the encrypted credentials used for client
 links and revokes temporary player tokens and Stalker sessions in the same
 transaction. It also clears the handling worker's credential and token caches.

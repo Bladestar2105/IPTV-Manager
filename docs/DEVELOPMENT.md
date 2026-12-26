@@ -104,7 +104,8 @@ and the Docker job, so failed lint, tests, builds, or audits block publishing.
 
 Validation also provisions the pinned native ChatGPT runtime and requires
 `npm run check:ai-runtime` to pass as the non-root runner. The Docker job runs
-the same preflight in the built image with the supplied restricted profiles
+the same preflight with `node scripts/check-ai-runtime.mjs` in the built image
+with the supplied restricted profiles
 before publishing. Neither check signs in or submits a model request. This
 prevents a missing/blocked real sandbox from being mistaken for passing mock
 tests. A real Proxmox host remains a separate manual acceptance requirement.
@@ -327,10 +328,21 @@ days. Opening the player discards old path keys that could contain credentials.
 On browsers without a decoded byte counter a successful retry may be needed
 again next time.
 
-Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium and an
-FFmpeg build with libx264, AAC, AC-3 and E-AC-3 encoders. It uses generated
-media and an isolated local Manager. It checks decoded audio in the browser,
-without requiring speakers or a provider account.
+Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium, ffprobe
+and FFmpeg with libx264, MPEG-2, AAC, AC-3 and E-AC-3 encoders. It generates
+media on loopback and uses an isolated Manager. Two browser contexts exercise
+pairing, two-factor authentication, direct play, automatic fallback, forced
+conversion, audio selection and revocation. The test checks decoded frames
+and tone frequency and inspects real HLS segments with ffprobe.
+
+For manual testing, run `node scripts/playwright_audio_smoke.mjs --demo`.
+Use the printed local URL and temporary credentials. Choose Auto and 720p,
+then switch from H.264 + AAC to MPEG-2 + AAC. For pairing use a second browser
+profile on the same host to enter the displayed code at
+`/player-login.html#approve`. A separate physical phone needs a shared HTTPS
+deployment. Stop the demo with Ctrl+C to remove its temporary data.
+See the [Web Player validation results](WEB_PLAYER_VALIDATION.md) for measured
+startup, live delay, resource use and test limitations.
 
 For VOD movie and series playback the Web Player can request server-side track
 metadata with `tracks=true`. Selecting a server-side subtitle track adds an

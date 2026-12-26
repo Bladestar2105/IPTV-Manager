@@ -139,13 +139,17 @@ profile on the client computer is not sufficient.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.chatgpt.yml up -d
-docker compose exec -T --user app iptv-manager npm run check:ai-runtime
+docker compose exec -T --user app iptv-manager node scripts/check-ai-runtime.mjs
 ```
 
 Access `http://localhost:3000`. The check must pass before testing a ChatGPT
 link. It makes no sign-in or model request. Existing installations using personal
 ChatGPT connections must retain their sandbox profiles and enable this overlay
 when updating. See [configuration](docs/CONFIGURATION.md#ai-installation-verification).
+
+The Docker image starts Node directly. If you have a custom command override
+using `npm start`, drop the override or use `node src/server.js`. The runtime
+image omits npm and npx. Bare-metal commands are unchanged.
 
 ## 🔧 Bare Metal / Manual Installation (Debian/Ubuntu)
 
@@ -253,6 +257,30 @@ environment variables:
 
 Each limit also has a matching `*_WINDOW_MS` variable documented in
 `docs/CONFIGURATION.md`.
+
+### Sign in to the Web Player
+
+Choose **Login to Web Player** on the Manager sign-in page or bookmark
+`/player-login.html`. Use a normal account with Web UI access and complete
+two-factor authentication if prompted. For QR sign-in, scan the displayed
+code or open `/player-login.html#approve` on your phone and type the code.
+Check the Manager address, account, device name and matching code before
+approving. Decline requests you did not start. Both browsers need the same
+[HTTPS Manager address](docs/CONFIGURATION.md#https-and-player-sessions).
+
+The player opens Live TV in the same tab. **Remember this device** is off by
+default. **Logout** ends this device's session. To remove another device,
+open **My devices** in Manager and revoke it there. The phone stays signed in.
+
+On wide screens the channel list sits next to the video. On narrow screens
+it sits below. Choose **Guide** to see the schedule and catch-up programmes,
+then **Channels** to return to the list.
+
+**Browser compatibility** defaults to **Off**. Try **Auto** for incompatible
+live video or **Force compatible** to request H.264 and stereo AAC over HLS.
+Select **Mobile (720p)** to reduce bandwidth. For audio problems alone, use
+**Fix Audio (Transcode)** to keep the original video. Conversion adds delay
+and requires server CPU. See [profiles and limits](docs/CONFIGURATION.md#live-video-conversion).
 
 ### Stream Session Cleanup (Live / VOD / Series / Catch-up)
 To prevent stale sessions from blocking new playback with false `Max connections reached` / `HTTP 403` responses, stream session cleanup is applied across **Live TV, Movies, Series, and Catch-up**.

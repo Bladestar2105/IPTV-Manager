@@ -191,7 +191,8 @@ If optional ChatGPT provisioning fails during install/update, a warning is
 reported and the core server installation/restart continues. Correct the reported
 dependency problem and rerun the helper before using ChatGPT.
 
-Run `npm run check:ai-runtime` **as the application user, not root**. It uses
+Run `npm run check:ai-runtime` on bare metal or `node scripts/check-ai-runtime.mjs`
+inside Docker **as the non-root application user**. It uses
 temporary data, checks real filesystem containment, probes the installed
 version, starts the app-server with the production restrictions and completes
 its protocol handshake. It never signs in, loads existing credentials, or calls
@@ -231,7 +232,21 @@ until this is exercised on a real Proxmox host.
 
 ### HTTPS and player sessions
 
-The web player pairs a temporary token with a six-hour `player_session` cookie.
+Standalone sign-in and QR approval require HTTPS. The only development exception
+is HTTP on localhost, 127.0.0.1 or [::1] from a loopback client. Use a valid
+certificate, preserve the public host and protocol and forward the browser's
+Origin header unchanged. Both devices must reach the same origin. A loopback
+address on a phone points to the phone itself.
+
+The player-only device cookie uses `HttpOnly`, `SameSite=Strict` and, on HTTPS,
+`Secure` with the `__Host-` prefix. Without **Remember this device**, the
+browser receives a session cookie and the server allows at most six hours.
+`PLAYER_DEVICE_DAYS` sets the absolute lifetime of newly remembered devices,
+default 30 days, range 1–30. Account expiry can shorten either lifetime.
+Logging out or revoking a device ends only that session. Password or OTP
+changes, account deactivation and loss of Web UI access invalidate device sessions.
+
+The existing Manager launcher pairs a temporary token with a six-hour `player_session` cookie.
 It always sets `HttpOnly` and `SameSite=Strict`. Express sets `req.secure` for
 direct TLS or HTTPS reported by a trusted proxy. Only those requests receive
 the `Secure` cookie attribute. Setting `NODE_ENV=production` alone does not
@@ -255,6 +270,37 @@ After redeploying, open the player through its HTTPS address. In the browser's
 network panel, confirm that the response to `POST /api/player/token` sets
 `Secure` on `player_session`. If it is missing, verify the peer address and
 forwarded protocol. Keep the token and cookie values private.
+
+### Live video conversion
+
+`LIVE_COMPATIBILITY_MAX` limits simultaneous encoders per installation
+(default 2, range 1–16). Each user gets at most one. Regular provider and
+user stream limits still apply. All server workers must use the same local
+`DATA_DIR` and SQLite database, including when Redis tracks connections.
+Keep `DATA_DIR/cache/live-hls` private. Do not serve it through the proxy
+or cache responses from `/player/compatibility/`.
+
+The system FFmpeg needs the software libx264 and AAC encoders and HLS muxer.
+The output is 8-bit H.264 Main, up to 30 fps, with 128 kbit/s stereo AAC-LC.
+The original profile fits within 1920×1080 at 6 Mbit/s video. Mobile fits
+within 1280×720 at 2.5 Mbit/s. At the target rates that is about 2.76 or
+1.18 GB per hour respectively before transport overhead. The encoder preserves
+aspect ratio and does not upscale small sources.
+
+Allow at least 25 seconds for the start request through a reverse proxy.
+The server times out after 25 seconds at startup, 15 seconds without a new
+playlist during playback or about 30 seconds without media requests. A
+conversion lasts at most six hours and ends sooner if authorization expires.
+Each encoder uses two video encoding threads and two decoder threads. The
+server checks a 64 MiB rolling disk budget per conversion. FFmpeg limits
+individual allocations to 64 MiB and input pictures to 8,850,000 pixels.
+Use container limits for a hard cap on total memory and CPU.
+
+Only authorized clear live MPEG-TS input is eligible. A provider with an HLS
+option must also supply TS. HLS-only playlists, detected HDR, DASH, DRM,
+audio-only sources, catch-up, VOD and Cast are outside the video converter.
+Use the existing playback paths for these formats. Decoder support and
+autoplay policy vary across browsers. Only use vehicle displays where permitted.
 
 ### Provider resources
 
@@ -540,7 +586,7 @@ can no longer be reconstructed once it has been truncated or lost.
 
 ## Docker Notes
 
-The Docker image builds on Node.js 24 with Alpine 3.24 and uses `/data` for mutable
+The Docker image builds on Node.js 24 with Alpine 3.25 and uses `/data` for mutable
 runtime files and `/app` for application code and dependencies. The entrypoint
 may recursively fix ownership of `/data` for older root-owned volumes, but it
 must not recursively chown `/app` because `/app/node_modules` can be large and
@@ -548,12 +594,18 @@ make startup slow. GeoIP updates are persisted under `/data/geoip` by symlinking
 `/app/node_modules/geoip-lite/data` there at container start, so updated MaxMind
 data survives container recreation.
 
-The Alpine minor version is fixed to retain the tested bubblewrap 0.12 sandbox
-dependency. Bubblewrap 0.13 uses `mount_setattr`, which the current container
-seccomp policy rejects without additional privileges. Base-image upgrades must
-pass the real container sandbox preflight before publication; do not bypass that
-check or grant extra container privileges to make an untested upgrade pass.
-Node.js 24 patch updates remain available within the selected Alpine line.
+The build fetches only the signed bubblewrap 0.12.x package from Alpine
+3.24/main. All dependencies, including FFmpeg, come from 3.25. Bubblewrap
+0.13 uses `mount_setattr`, which the current container seccomp policy rejects.
+Keep the restricted profiles and recheck this exception against the real
+container sandbox preflight when upgrading Alpine or bubblewrap.
+
+Build with `docker build --pull --no-cache -t iptv-manager:local .` to refresh
+both the base image and Alpine packages. The image upgrades installed packages
+before adding FFmpeg and removes the temporary native build toolchain after
+`npm ci --omit=dev`. It also removes npm and npx. Remove custom `npm start`
+overrides or use `node src/server.js`. Rebuild and replace the container to
+apply updates, keeping the existing `/data` mount.
 
 Keep runtime files out of Git and Docker build context:
 
