@@ -65,7 +65,7 @@ describe('AI container security profiles', () => {
             expect(doc).toContain('apparmor_parser -r -W /etc/apparmor.d/iptv-manager-ai');
         }
         expect(fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8'))
-            .toContain('docker compose exec -T --user app iptv-manager npm run check:ai-runtime');
+            .toContain('docker compose exec -T --user app iptv-manager node scripts/check-ai-runtime.mjs');
     });
     it('retains default-deny seccomp and grants only the required nested namespace operations', () => {
         const profile = JSON.parse(fs.readFileSync(new URL('../docker/ai-seccomp.json', import.meta.url)));

@@ -108,10 +108,17 @@ describe('application wiring smoke checks', () => {
   it('uses the Alpine FFmpeg package before installing production npm dependencies', () => {
     const dockerfile = readRepoFile('Dockerfile');
 
-    expect(dockerfile).toMatch(/^RUN apk add --no-cache .*\bffmpeg\b/m);
+    expect(dockerfile).toMatch(/^RUN apk upgrade --no-cache && apk add --no-cache .*\bffmpeg\b/m);
     expect(dockerfile).toContain('ENV FFMPEG_BIN=/usr/bin/ffmpeg');
     expect(dockerfile.indexOf('ENV FFMPEG_BIN=/usr/bin/ffmpeg'))
-      .toBeLessThan(dockerfile.indexOf('RUN npm ci --omit=dev'));
+      .toBeLessThan(dockerfile.indexOf('npm ci --omit=dev'));
+  });
+
+  it('starts the Docker runtime and sandbox check without npm', () => {
+    const dockerfile = readRepoFile('Dockerfile');
+    const workflow = readRepoFile('.github/workflows/package.yml');
+    expect(dockerfile).toContain('CMD ["node", "src/server.js"]');
+    expect(workflow).toContain('iptv-manager:runtime-check node scripts/check-ai-runtime.mjs');
   });
 
   it('ships language flag icons and plain option labels', () => {

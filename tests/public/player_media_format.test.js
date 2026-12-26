@@ -12,6 +12,7 @@ function player() {
     URL, window: { location: { href: 'http://manager.test/player.html' } }, token: null, castSession: null,
     autoRetryBlocked: false, manualTranscodeEnabled: false, activeStream: null, retryCount: 0, isRetrying: false, video: { dataset: {} },
     nowPlayingChannel: {}, nowPlayingProgram: {}, transcodeSwitch: {},
+    compatibilityMode: {value: 'off'}, conversion: null, pendingStop: null, stopButton: {}, retryButton: {},
     document: { getElementById: () => ({ classList: { add() {}, remove() {} } }) },
     updateNowPlayingInfo() {}, hideMpdInfo() {}, setTimeout() {}, destroyAllPlayers() {}, setPlayerStatus() {}, t: key => key,
     watchAudioPlayback() {}, shouldTranscodeStream: () => false, isIOS: false, hasNativeHLS: true, mpegts: { isSupported: () => true }, Hls: { isSupported: () => true },
@@ -24,9 +25,29 @@ function player() {
     } } }
   });
   const names = ['getMediaPath', 'getMediaExtension', 'isMpdStream', 'getPlaybackUrl', 'playStream', 'loadRemoteMedia', 'withQueryParam', 'buildTranscodeUrl', 'buildMpegtsTranscodeUrl'];
-  load(context, names);
+  load(context, [...names, 'compatibleLiveId', 'autoVideo']);
   return { context, strategies };
 }
+
+test('video conversion is opt-in and limited to clear live TV', () => {
+  const {context: c, strategies} = player();
+  const channel = {type: 'live', url: '/live/token/auth/42.ts?token=device'};
+  c.startConversion = vi.fn();
+  c.playStream(channel);
+  expect(strategies[0]).toEqual(['mpegts', channel.url]);
+  c.compatibilityMode.value = 'auto';
+  c.MediaSource = {isTypeSupported: () => false};
+  c.playStream(channel);
+  expect(strategies[1]).toEqual(['mpegts', channel.url + '&browser_video=avc']);
+  c.compatibilityMode.value = 'force';
+  for (const change of [{type: 'movie'}, {type: 'series'}, {archiveProgram: {}}, {drm: {}},
+    {container_extension: 'mpd'}, {container_extension: 'aac'}, {url: '/timeshift/token/auth/30/date/42.ts'}]) {
+    expect(c.compatibleLiveId({...channel, ...change})).toBe(0);
+  }
+  c.playStream(channel);
+  expect(c.startConversion).toHaveBeenCalledExactlyOnceWith(channel);
+  expect(strategies).toHaveLength(2);
+});
 
 function playback() {
   const { context, strategies } = player();

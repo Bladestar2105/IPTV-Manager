@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -10,9 +10,11 @@ import bcrypt from 'bcrypt';
 import { chromium } from 'playwright';
 
 const secret = () => randomBytes(16).toString('hex');
-const username = secret();
-const password = secret();
+const demo = process.argv.includes('--demo');
+const username = demo ? 'demo' : secret();
+const password = demo ? secret().slice(0, 12) : secret();
 const codecs = ['aac', 'ac3', 'eac3'];
+const live = ['H.264 + AAC', 'H.264 + AC-3', 'H.264 + E-AC-3', 'MPEG-2 + AAC'];
 const cwd = process.cwd();
 if (process.env.FFMPEG_BIN?.includes('/')) process.env.FFMPEG_BIN = resolve(process.env.FFMPEG_BIN);
 const dir = mkdtempSync(join(tmpdir(), 'iptv-audio-'));
@@ -31,13 +33,37 @@ function makeStream(codec) {
   ], { maxBuffer: 8 * 1024 * 1024, timeout: 30000 });
 }
 
+let fixtureStarted;
+function liveStream(index, res) {
+  const mpeg2 = index === 3;
+  fixtureStarted = Date.now();
+  const child = spawn(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-hide_banner', '-nostdin', '-loglevel', 'error',
+    '-re', '-f', 'lavfi', '-i', 'testsrc2=size=1536x864:rate=25',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a',
+    '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=deu',
+    ...(mpeg2 ? ['-c:v', 'mpeg2video', '-bf', '0'] : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency']),
+    '-threads:v', '2', '-g', '25', '-b:v', '4M', '-c:a', codecs[index] || 'aac', '-ac', '2',
+    '-b:a', '160k', '-f', 'mpegts', 'pipe:1'
+  ], {stdio: ['ignore', 'pipe', 'inherit']});
+  child.on('error', () => res.destroy());
+  res.on('close', () => child.kill('SIGKILL'));
+  child.stdout.pipe(res);
+}
+
 function provider(streams) {
-  const logo = readFileSync(new URL('../public/apple-touch-icon.png', import.meta.url));
+  const logo = demo ? execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-loglevel', 'error', '-i', join(cwd, 'public/logo.png'), '-vf', 'scale=64:64',
+    '-vframes', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'
+  ]) : readFileSync(new URL('../public/apple-touch-icon.png', import.meta.url));
   return createServer((req, res) => {
     if (req.url === '/logo.png') return res.writeHead(200, {'Content-Type': 'image/png'}).end(logo);
     const bytes = streams.get(req.url);
     if (!bytes) return res.writeHead(404).end();
     res.writeHead(200, {'Content-Type': 'video/mp2t'});
+    if (typeof bytes === 'function') return bytes(res);
     // Prime the demuxer, then pace whole TS packets at the fixture mux rate.
     const chunk = 188 * 60;
     let offset = 40 * chunk;
@@ -166,7 +192,9 @@ async function checkPlayback(browser, baseUrl, jwt, userId, codec) {
 let db, epgDb, upstream, manager, browser;
 const connect = Agent.prototype.createConnection;
 try {
-  const streams = new Map(codecs.map((codec, index) => [`/live/source/fixture/${index + 1}.ts`, makeStream(codec)]));
+  const channels = demo ? live : [...live, ...codecs];
+  const streams = new Map(channels.map((codec, index) => [`/live/source/fixture/${index + 1}.ts`,
+    index < live.length ? res => liveStream(index, res) : makeStream(codec)]));
   // Keep dotenv and runtime files away from the invoking checkout.
   process.chdir(dir);
   upstream = provider(streams).listen(0, '127.0.0.1');
@@ -192,20 +220,37 @@ try {
     .get(username, await bcrypt.hash(password, 4));
   const providerId = db.prepare('INSERT INTO providers (name, url, username, password, user_id) VALUES (?, ?, ?, ?, ?)')
     .run('Fixture', `http://audio.invalid:${port}`, 'source', encrypt('fixture'), user.id).lastInsertRowid;
-  const category = db.prepare("INSERT INTO user_categories (user_id, name, type) VALUES (?, 'Audio', 'live')")
-    .run(user.id).lastInsertRowid;
-  for (const [index, codec] of codecs.entries()) {
-    const channel = db.prepare("INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type, logo) VALUES (?, ?, ?, 'live', ?)")
-      .run(providerId, index + 1, codec, `http://audio.invalid:${port}/logo.png`).lastInsertRowid;
+  const categories = ['H.264', 'MPEG-2'].map(name =>
+    db.prepare("INSERT INTO user_categories (user_id, name, type) VALUES (?, ?, 'live')").run(user.id, name).lastInsertRowid);
+  for (const [index, codec] of channels.entries()) {
+    const channel = db.prepare("INSERT INTO provider_channels (provider_id, remote_stream_id, name, stream_type, logo, epg_channel_id) VALUES (?, ?, ?, 'live', ?, ?)")
+      .run(providerId, index + 1, codec, `http://audio.invalid:${port}/logo.png`, codec).lastInsertRowid;
     db.prepare("INSERT INTO user_channels (user_category_id, provider_channel_id, assignment_origin) VALUES (?, ?, 'manual')")
-      .run(category, channel);
+      .run(categories[index === 3 ? 1 : 0], channel);
+    epgDb.prepare("INSERT INTO epg_channels (id, name, source_type, source_id) VALUES (?, ?, 'provider', ?)").run(codec, codec, providerId);
+    const hour = Math.floor(Date.now() / 3600000) * 3600;
+    for (let start = hour - 43200; start < hour + 86400; start += 3600) {
+      epgDb.prepare("INSERT INTO epg_programs (channel_id, source_type, source_id, start, stop, title) VALUES (?, 'provider', ?, ?, ?, ?)")
+        .run(codec, providerId, start, start + 3600, codec + ' · 864p · 25 fps');
+    }
   }
   manager = app.listen(0, '127.0.0.1');
   await once(manager, 'listening');
-  browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  for (const codec of codecs) {
+  const baseUrl = `http://127.0.0.1:${manager.address().port}`;
+  if (demo) {
+    console.log(`Local demo ${baseUrl}/player-login.html · ${username} · ${password} · Ctrl+C to stop`);
+    await new Promise(resolve => {
+      process.once('SIGINT', resolve);
+      process.once('SIGTERM', resolve);
+    });
+  } else {
+    browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+    const { checkDevicePlayback } = await import('./playwright_device_smoke.mjs');
+    await checkDevicePlayback({ browser, baseUrl, username, password, db, encrypt, live, sourceStart: () => fixtureStarted });
+  }
+  for (const codec of demo ? [] : codecs) {
     try {
-      await checkPlayback(browser, `http://127.0.0.1:${manager.address().port}`, generateToken(user), user.id, codec);
+      await checkPlayback(browser, baseUrl, generateToken(user), user.id, codec);
     } catch (error) {
       console.error(`${codec} failed (${error.name}): ${error.message.split('\n')[0]}`);
       process.exitCode = 1;
