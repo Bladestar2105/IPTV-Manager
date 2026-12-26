@@ -1,7 +1,13 @@
 import express from 'express';
 import * as streamController from '../controllers/streamController.js';
+import { startCompatibility, compatibilityResource } from '../controllers/liveCompatibilityController.js';
+import { sameOrigin } from '../services/playerDeviceService.js';
 
 const router = express.Router();
+
+router.post('/api/player/compatibility', sameOrigin, startCompatibility);
+router.post('/player/compatibility/:id/stop', sameOrigin, compatibilityResource);
+router.get('/player/compatibility/:id/:file', compatibilityResource);
 
 router.use((req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

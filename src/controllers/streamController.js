@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import streamManager from '../services/streamManager.js';
 import { getXtreamUser } from '../services/authService.js';
 import { sanitizeErrorMessage } from '../utils/helpers.js';
-import { readBodyWithLimit } from '../utils/network.js';
+import { discardBody, readBodyWithLimit } from '../utils/network.js';
+import { needsVideoConversion } from '../utils/liveVideo.js';
 import { resolveBudget } from '../utils/env.js';
 import { decrypt } from '../utils/crypto.js';
 import { createUpstreamContext, withUpstreamCookies } from '../utils/clientCookies.js';
@@ -22,6 +23,7 @@ import {
   fetchWithBackups,
   getChannel,
   inspectPlaybackResponse,
+  playbackMediaPrefix,
   preparePlaybackMedia,
   recordStreamStat,
   reserveChannelSession,
@@ -46,6 +48,12 @@ const readManifest = response => readBodyWithLimit(response, {
 export { proxyMovie, proxySeries };
 export * from './streamControllerHelpers.js';
 
+function getLiveChannel(streamId, user) {
+  const channel = getChannel(streamId, user.id);
+  // Upstream live and VOD catalogs can reuse the same numeric IDs.
+  return user.deviceId && channel?.stream_type && channel.stream_type !== 'live' ? null : channel;
+}
+
 // --- MPD Proxy ---
 export const proxyMpd = async (req, res) => {
   const connectionId = crypto.randomUUID();
@@ -59,7 +67,7 @@ export const proxyMpd = async (req, res) => {
     const user = await getXtreamUser(req);
     if (!user) return res.sendStatus(401);
 
-    const channel = getChannel(streamId, user.id);
+    const channel = getLiveChannel(streamId, user);
 
     if (!channel) return res.sendStatus(404);
 
@@ -163,7 +171,7 @@ export const proxyLive = async (req, res) => {
     const user = await getXtreamUser(req);
     if (!user) return res.sendStatus(401);
 
-    const channel = getChannel(streamId, user.id);
+    const channel = getLiveChannel(streamId, user);
 
     if (!channel) return res.sendStatus(404);
 
@@ -239,6 +247,15 @@ export const proxyLive = async (req, res) => {
     }
 
     if (await sendPlaybackDocument(res, upstream)) { cleanup(); return; }
+    if (reqExt === 'ts' && ['avc', 'hevc'].includes(req.query.browser_video)) {
+      const prefix = await playbackMediaPrefix(req, res, upstream, 188 * 128);
+      if (needsVideoConversion(prefix, req.query.browser_video === 'hevc')) {
+        discardBody(upstream);
+        streamManager.localStreams.delete(connectionId);
+        await cleanup();
+        return res.sendStatus(415);
+      }
+    }
     upstream = await preparePlaybackMedia(req, res, user, upstream, { headers: fetchHeaders, sourceUrl: selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: channel.name, connectionId, releaseSession: cleanup, mediaPrefix });
     if (!upstream) return;
     await streamManager.cleanupSession(user.id, req.ip, channel.name, channel.provider_id, connectionId);
@@ -354,9 +371,8 @@ export const proxyTimeshift = async (req, res) => {
     const user = await getXtreamUser(req);
     if (!user) return res.sendStatus(401);
 
-    const channel = getChannel(streamId, user.id);
-
-    if (!channel) return res.sendStatus(404);
+    const channel = getLiveChannel(streamId, user);
+    if (!channel || (user.deviceId && epochStart === null)) return res.sendStatus(404);
 
     if (!shareGuestAllowed(user, channel)) return res.sendStatus(403);
 

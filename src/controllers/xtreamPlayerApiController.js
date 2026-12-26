@@ -308,6 +308,11 @@ export const playerApi = async (req, res) => {
         // wait for the headers.
         const data = await readBodyWithLimit(resp, { as: 'json', timeoutMs: 30000, maxBytes: 64 * 1024 * 1024 });
 
+        if (user.deviceId) {
+          const current = await getXtreamUser(req);
+          if (current?.deviceId !== user.deviceId || seriesQuery.get(seriesId, user.id)?.id !== channel.id) return res.sendStatus(403);
+        }
+
         if (data.info && channel.custom_name) {
             data.info.name = channel.custom_name;
         }

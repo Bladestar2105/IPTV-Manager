@@ -1,27 +1,34 @@
-# Keep the tested bubblewrap generation; a newer Alpine line needs sandbox-policy validation.
-FROM node:24-alpine3.24
+FROM node:24-alpine3.25
 
 WORKDIR /app
 
-# Install build dependencies for native modules
-RUN apk add --no-cache python3 make g++ su-exec
+# Refresh the base packages and use Alpine's FFmpeg before npm postinstall.
+RUN apk upgrade --no-cache && apk add --no-cache su-exec ffmpeg
+ENV FFMPEG_BIN=/usr/bin/ffmpeg
 
 # Ship the same pinned account runtime as the Debian/Ubuntu installer.
-# The host must also permit the nested sandbox (see docs/CONFIGURATION.md).
+# Bubblewrap 0.13 requires mount_setattr, denied by the sandbox policy. Fetch
+# only the signed 0.12 package from 3.24/main and resolve dependencies on 3.25.
 ARG INSTALL_AI_CODEX_SANDBOX=true
 RUN if [ "$INSTALL_AI_CODEX_SANDBOX" = "true" ]; then \
-      apk add --no-cache bubblewrap && npm install --global @openai/codex@0.154.0; \
+      apk fetch --no-cache --repositories-file /dev/null \
+        --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
+        --output /tmp "bubblewrap~0.12" \
+      && apk add --no-cache /tmp/bubblewrap-*.apk \
+      && rm /tmp/bubblewrap-*.apk \
+      && npm install --global @openai/codex@0.154.0 \
+      && npm cache clean --force; \
     fi
-
-# Use Alpine's security updates for FFmpeg.
-RUN apk add --no-cache ffmpeg
-ENV FFMPEG_BIN=/usr/bin/ffmpeg
 
 # Copy package files
 COPY package.json package-lock.json ./
 
-# Install dependencies
-RUN npm ci --omit=dev
+# Native build tools and npm's own dependency tree are only needed during build.
+RUN apk add --no-cache --virtual .build-deps python3 make g++ \
+    && npm ci --omit=dev \
+    && apk del .build-deps \
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Copy application code
 COPY src ./src
@@ -53,4 +60,4 @@ VOLUME ["/data"]
 
 # Start application
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["npm", "start"]
+CMD ["node", "src/server.js"]

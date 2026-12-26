@@ -11,6 +11,7 @@ import { isMp4Prefix, isTransportStreamPrefix, TRANSPORT_PREFIX_BYTES } from '..
 import { isClientManifest, sniffClientManifest } from '../utils/clientManifests.js';
 import { validateClientTtml } from '../utils/clientTtml.js';
 import { createClientResourceUrl } from '../services/clientResourceService.js';
+import { getPlayerDevice } from '../services/playerDeviceService.js';
 import { withUpstreamCookies } from '../utils/clientCookies.js';
 import { createVodMediaInput } from '../services/vodMediaInput.js';
 import { DEFAULT_USER_AGENT, FFMPEG_PATH } from '../config/constants.js';
@@ -283,6 +284,27 @@ export async function ensureUserConnectionAvailable(user, reqIp, sessionName, pr
   return active < user.max_connections;
 }
 
+// A direct TS or VOD response may outlive its device authorization by hours.
+function watchDevice(connectionId, req, res, user, channelId, providerId) {
+  if (!user.deviceId) return true;
+  function check() {
+    try {
+      const current = getPlayerDevice(req);
+      const channel = current?.deviceId === user.deviceId && getChannel(channelId, user.id);
+      if (channel && getProviderCandidates(user.id, channel).some(p => p.id === providerId)) return true;
+    } catch { /* Fail closed if access can no longer be verified. */ }
+    streamManager.destroyLocalStream(connectionId);
+    res.destroy();
+    streamManager.remove(connectionId).catch(() => console.error('Device stream cleanup failed'));
+    return false;
+  }
+  if (!check()) return false;
+  const timer = setInterval(check, 3000);
+  timer.unref();
+  res.once('close', () => clearInterval(timer));
+  return true;
+}
+
 export async function reserveGrantedResourceSession(connectionId, user, channelId, providerId, req, res, sessionName) {
   const channel = getChannel(channelId, user.id);
   const provider = channel && getProviderCandidates(user.id, channel).find(candidate => Number(candidate.id) === Number(providerId));
@@ -304,7 +326,7 @@ export async function reserveGrantedResourceSession(connectionId, user, channelI
   if (res.destroyed) return false;
   const reservation = await streamManager.reserve(connectionId, user, sessionName, req.ip, res, [provider], { dedupe: false,
     ...(user.is_share_guest ? { sourceToken: user.resource_token || req.query?.token || req.params?.token, channelId } : {}) });
-  if (reservation.provider) return true;
+  if (reservation.provider) return watchDevice(connectionId, req, res, user, channelId, reservation.provider.id);
   if (reservation.error !== 'cancelled') res.status(403).send(reservation.error === 'user' ? 'Max connections reached' : 'Provider max connections reached');
   return false;
 }
@@ -354,7 +376,7 @@ export async function sendPlaybackDocument(res, upstream) {
 
 // Inspect the first box header, extending only ambiguous TS prefixes to three
 // packet headers. Restore all bytes so continuous TS keeps its original socket.
-async function playbackMediaPrefix(req, res, upstream, initialBytes = 8) {
+export async function playbackMediaPrefix(req, res, upstream, initialBytes = 8) {
   const body = upstream.body;
   if (!body?.read || !body.once) return Buffer.alloc(0);
   return new Promise((resolve, reject) => {
@@ -371,7 +393,7 @@ async function playbackMediaPrefix(req, res, upstream, initialBytes = 8) {
         const prefix = body.read(needed);
         if (prefix !== null) {
           body.unshift(prefix);
-          if (needed === initialBytes && prefix.length >= 8 && prefix[0] === 0x47 && isMp4Prefix(prefix)) {
+          if (needed < TRANSPORT_PREFIX_BYTES && prefix.length >= 8 && prefix[0] === 0x47 && isMp4Prefix(prefix)) {
             needed = TRANSPORT_PREFIX_BYTES;
             read();
           } else finish(null, prefix);
@@ -465,7 +487,7 @@ export async function reserveChannelSession(connectionId, user, channel, req, re
     return false;
   }
   applyProviderToChannel(channel, reservation.provider);
-  return true;
+  return watchDevice(connectionId, req, res, user, channel.user_channel_id, reservation.provider.id);
 }
 
 export async function reserveProviderSession(connectionId, user, provider, req, res, sessionName, options = {}) {
@@ -485,7 +507,9 @@ export async function reserveProviderSession(connectionId, user, provider, req, 
   const candidates = [availableProvider, ...getProviderCandidates(user.id, provider).filter(candidate => candidate.id !== availableProvider.id)];
   const reservation = await streamManager.reserve(connectionId, user, sessionName, req.ip, res, candidates, { ...options,
     ...(user.is_share_guest ? { sourceToken: user.resource_token || req.query?.token || req.params?.token, channelId: provider.user_channel_id } : {}) });
-  if (reservation.provider) return reservation.provider;
+  if (reservation.provider) {
+    return watchDevice(connectionId, req, res, user, provider.user_channel_id, reservation.provider.id) ? reservation.provider : null;
+  }
   if (reservation.error !== 'cancelled') res.status(403).send(reservation.error === 'user' ? 'Max connections reached' : 'Provider max connections reached across all accounts');
   return null;
 }
@@ -847,7 +871,7 @@ async function waitForPlaybackData(upstream, { timeout, signal }, { req, res }) 
 }
 
 // Helper for failover fetching
-export async function fetchWithBackups(primaryUrl, backupUrls, options, { req, res } = {}) {
+export async function fetchWithBackups(primaryUrl, backupUrls, options, { req, res, quiet = false } = {}) {
     const urls = [primaryUrl, ...(backupUrls || [])];
     let lastError = null;
 
@@ -871,12 +895,12 @@ export async function fetchWithBackups(primaryUrl, backupUrls, options, { req, r
             }
             upstream.body?.destroy?.();
             // Non-success responses advance to the next backup.
-            console.warn(`Connection failed to ${sanitizeErrorMessage(u)}: ${upstream.status}`);
+            if (!quiet) console.warn(`Connection failed to ${sanitizeErrorMessage(u)}: ${upstream.status}`);
             lastError = new Error(`HTTP ${upstream.status}`);
         } catch (e) {
             // Header timeouts advance failover; only caller cancellation stops it.
             if (req?.aborted || res?.destroyed || (e.name === 'AbortError' && fetchOptions.signal?.aborted)) throw e;
-            console.warn(`Connection error to ${sanitizeErrorMessage(u)}: ${sanitizeErrorMessage(e)}`);
+            if (!quiet) console.warn(`Connection error to ${sanitizeErrorMessage(u)}: ${sanitizeErrorMessage(e)}`);
             lastError = e;
         }
     }

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>IPTV Web Player</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="vendor/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="player-login.css">
+  <script defer src="i18n.js"></script>
+  <script defer src="player-login.js"></script>
+</head>
+<body class="d-flex p-3">
+  <main class="m-auto">
+    <header class="d-flex align-items-center gap-3 mb-4">
+      <img src="logo.png" width="56" height="56" alt="">
+      <div class="text-break">
+        <h1 class="h4 text-start mb-1" id="heading"></h1>
+        <span class="text-muted" id="origin"></span>
+      </div>
+    </header>
+
+    <p id="status" role="status" class="text-center"></p>
+    <p id="error" role="alert" class="alert alert-danger" hidden></p>
+
+    <form id="login" method="post" hidden>
+      <div>
+        <label class="form-label" for="username" data-i18n="username"></label>
+        <input class="form-control mb-3" id="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+        <label class="form-label" for="password" data-i18n="password"></label>
+        <input class="form-control mb-3" type="password" id="password" autocomplete="current-password" required>
+        <div id="mfa" hidden>
+          <label class="form-label" for="otp" data-i18n="otp_code"></label>
+          <input class="form-control mb-3" id="otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6">
+        </div>
+      </div>
+      <div id="options">
+        <label class="form-label" for="device-label" data-i18n="deviceLabel"></label>
+        <input class="form-control" id="device-label" maxlength="64" autocomplete="off">
+        <label class="d-flex align-items-center gap-2 py-3">
+          <input type="checkbox" class="form-check-input m-0" id="remember-device" autocomplete="off">
+          <span data-i18n="rememberDevice"></span>
+        </label>
+      </div>
+      <button class="btn btn-primary w-100" id="sign-in" data-i18n="login"></button>
+      <button type="button" class="btn btn-outline-primary w-100" id="pair-start">
+        <i class="bi bi-qr-code me-2" aria-hidden="true"></i><span data-i18n="pairStart"></span>
+      </button>
+    </form>
+
+    <section id="pair" class="text-center" hidden>
+      <div id="pair-data">
+        <img id="pair-qr" width="240" height="240" alt="QR">
+        <div>
+          <p data-i18n="pairInstructions"></p>
+          <p class="code" id="pair-code" tabindex="-1"></p>
+          <p><span data-i18n="expires"></span> · <span role="timer" id="countdown"></span></p>
+          <p class="small mb-0"><span data-i18n="pairFallback"></span><br><span id="manual-url" class="text-break"></span></p>
+        </div>
+      </div>
+      <div class="d-flex gap-2 mt-4">
+        <button class="btn btn-outline-secondary flex-fill" id="pair-cancel" data-i18n="cancel"></button>
+        <button class="btn btn-primary flex-fill" id="pair-new" data-i18n="pairNew"></button>
+      </div>
+    </section>
+
+    <form id="manual" method="post" hidden>
+      <label class="form-label" for="manual-code" data-i18n="pairManual"></label>
+      <input class="form-control code" id="manual-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required>
+      <button class="btn btn-primary w-100 mt-3" id="verify-code" data-i18n="verify"></button>
+    </form>
+
+    <section id="consent" class="text-center" hidden>
+      <p class="code" id="approval-code" tabindex="-1"></p>
+      <p data-i18n="consentHelp"></p>
+      <div class="text-start text-break mb-3 p-3 rounded bg-dark">
+        <div><span class="text-muted" data-i18n="username"></span> · <bdi id="account"></bdi></div>
+        <div><span class="text-muted" data-i18n="deviceLabel"></span> · <bdi id="target"></bdi></div>
+        <div class="mt-2" id="duration"></div>
+      </div>
+      <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary flex-fill" id="decline" data-i18n="pairDecline"></button>
+        <button class="btn btn-primary flex-fill" id="approve" data-i18n="pairApprove"></button>
+      </div>
+    </section>
+
+    <footer class="d-flex flex-wrap justify-content-between gap-2 mt-3">
+      <a class="py-2" href="/">IPTV-Manager</a>
+      <a class="py-2" id="manual-link" href="#approve" data-i18n="pairManual" hidden></a>
+    </footer>
+  </main>
+</body>
+</html>

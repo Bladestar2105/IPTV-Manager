@@ -550,6 +550,11 @@ class StreamManager {
     return true;
   }
 
+  async hasReservation(id) {
+    if (this.redis) return this.redis.isReady && this.redis.hExists(REDIS_KEY_STREAMS, id);
+    return Boolean(this.stmtGetById?.get(id));
+  }
+
   isStale(stream, now = Date.now()) {
     if (!stream) return false;
     const local = this.redis && stream.owner_id ? stream.owner_id === this.ownerId : stream.worker_pid === this.pid;

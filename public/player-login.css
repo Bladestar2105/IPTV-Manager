@@ -1,0 +1,40 @@
+main {
+  width: min(100%, 29rem);
+  min-width: 0;
+  padding: clamp(1rem, 4vw, 2rem);
+  background: var(--tv-dark);
+  border: 1px solid var(--tv-border);
+  border-radius: 1rem;
+  box-shadow: 0 1rem 4rem #0005;
+}
+
+.form-control, .btn { min-height: 3rem; }
+.btn { transition: none; }
+#pair-start { margin-top: 1rem; }
+.form-check-input { width: 1.3rem; height: 1.3rem; }
+.btn-primary, .btn-primary:hover { background: #2456b8; }
+:focus-visible { outline: 3px solid var(--tv-cyan) !important; outline-offset: 3px; }
+.code {
+  font: bold clamp(1.4rem, 7vw, 2rem) monospace;
+  letter-spacing: .12em;
+  color: var(--tv-cyan);
+  text-align: center;
+  text-transform: uppercase;
+}
+#pair-qr { max-width: 100%; height: auto; border-radius: .5rem; }
+#pair-data { display: grid; place-items: center; gap: 1.25rem; }
+#countdown { font-variant-numeric: tabular-nums; }
+
+@media (min-width: 46rem) {
+  main.pairing, main.device { width: 44rem; }
+  .device #login { display: grid; grid-template-columns: repeat(2, 1fr); column-gap: 2rem; }
+  #pair-start { margin-top: 0; }
+  #pair-data { grid-template-columns: auto 1fr; }
+}
+
+@media (max-height: 34rem) {
+  main { padding: 1rem; }
+  #pair-qr { width: 216px; }
+  main header { margin-bottom: .75rem !important; }
+  main footer, #pair > div.mt-4 { margin-top: .5rem !important; }
+}

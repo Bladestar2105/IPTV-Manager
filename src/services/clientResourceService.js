@@ -5,6 +5,7 @@ import { decrypt, encrypt, ENCRYPTION_KEY } from '../utils/crypto.js';
 import { getBaseUrl } from '../utils/helpers.js';
 import { expiryEpoch } from '../utils/stalker.js';
 import { getXtreamUser } from './authService.js';
+import { getPlayerDevice } from './playerDeviceService.js';
 import { isIpAllowedForUser } from './geoIpService.js';
 import { getEpgLogo, resolveEpgLogoUrl } from './logoResolver.js';
 import { createUpstreamContext } from '../utils/clientCookies.js';
@@ -115,7 +116,7 @@ export async function resolveCompactLicenseResource(req) {
   try {
     const row = db.prepare('SELECT envelope FROM client_license_grants WHERE id = ? AND expires_at > ?').get(id, Math.floor(Date.now() / 1000));
     if (!row || readGrant(row.envelope)?.kind !== 'license') return null;
-    return await resolveClientResource({ params: { data: row.envelope }, query: {}, ip: req.ip, headers: req.headers });
+    return await resolveClientResource({ params: { data: row.envelope }, query: {}, ip: req.ip, headers: req.headers, secure: req.secure, host: req.host });
   } catch { return null; }
 }
 
@@ -129,7 +130,8 @@ export function createClientResourceUrl(req, user, url, options = {}) {
   // Manager-owned. Preserve only an authenticated grant with its exact envelope.
   const match = parsed.pathname.match(/^\/api\/proxy\/resource\/([^/]+)\/([^/]+)$/);
   const existing = match && readGrant(match[1]);
-  if (existing && existing.uid === Number(user.id) && existing.admin === !!user.is_admin && existing.version === (Number(user.token_version) || 0)) {
+  if (existing && existing.uid === Number(user.id) && existing.admin === !!user.is_admin && existing.version === (Number(user.token_version) || 0)
+      && (!user.deviceId || existing.sourceToken === user.resource_token)) {
     const filename = existing.kind === 'image' ? 'image.png' : existing.kind === 'license' ? 'license' : 'resource';
     const parameters = (existing.templates || []).map((item, index) => `tpl${index}=${item.token}`).join('&');
     const search = parameters ? `?${parameters}` : '';
@@ -225,7 +227,10 @@ export async function resolveClientResource(req) {
     if (!user?.is_active || (Number(user.token_version) || 0) !== payload.version ||
         (expires && expires <= Date.now() / 1000) || !isIpAllowedForUser(req.ip, user)) return null;
     let authorizedUser = user;
-    if (payload.sourceToken) {
+    if (payload.sourceToken?.startsWith('device:')) {
+      authorizedUser = getPlayerDevice(req);
+      if (!authorizedUser || authorizedUser.id !== payload.uid || authorizedUser.resource_token !== payload.sourceToken) return null;
+    } else if (payload.sourceToken) {
       authorizedUser = await getXtreamUser({ params: {}, query: { token: payload.sourceToken }, ip: req.ip, headers: req.headers }, { fresh: true });
       if (!authorizedUser || Number(authorizedUser.id) !== payload.uid) return null;
     }

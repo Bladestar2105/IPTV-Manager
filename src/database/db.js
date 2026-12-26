@@ -1,5 +1,6 @@
 import path from 'path';
 import { migrateMaintenanceQueue } from './maintenanceQueueSchema.js';
+import { migrateLiveCompatibility } from './migrationLiveCompatibility.js';
 import fs from 'fs';
 import { DATA_DIR } from '../config/constants.js';
 import { openSqliteConnection } from './sqliteConnection.js';
@@ -112,6 +113,32 @@ export function initDb(isPrimary) {
       expires_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
+
+    CREATE TABLE IF NOT EXISTS player_devices (
+      id TEXT PRIMARY KEY,
+      secret_hash TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_version INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      remember INTEGER NOT NULL,
+      last_used INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_player_devices_user ON player_devices(user_id);
+    CREATE INDEX IF NOT EXISTS idx_player_devices_expiry ON player_devices(expires_at);
+
+    CREATE TABLE IF NOT EXISTS player_pairings (
+      code TEXT PRIMARY KEY,
+      secret_hash TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      remember INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      next_poll INTEGER NOT NULL DEFAULT 0,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      token_version INTEGER,
+      state TEXT NOT NULL DEFAULT 'pending'
+    );
+    CREATE INDEX IF NOT EXISTS idx_player_pairings_expiry ON player_pairings(expires_at);
 
     CREATE TABLE IF NOT EXISTS client_playback_contexts (
       id TEXT PRIMARY KEY,
@@ -314,6 +341,7 @@ export function initDb(isPrimary) {
   `);
 
             migrateMaintenanceQueue(db);
+            migrateLiveCompatibility(db);
             const carriedLocks = migrateProviderLockTable(db);
             if (carriedLocks > 0) console.log(`Carried ${carriedLocks} lease(s) into the current lock table`);
 
@@ -389,6 +417,17 @@ export function initDb(isPrimary) {
             }
             migrations.migrateStalkerTables(db);
             migrations.migrateAiSchema(db);
+
+            db.exec(`
+              CREATE TRIGGER IF NOT EXISTS revoke_player_devices
+              AFTER UPDATE OF token_version, is_active, webui_access, otp_secret, otp_enabled ON users
+              WHEN NEW.token_version IS NOT OLD.token_version OR NEW.otp_secret IS NOT OLD.otp_secret OR NEW.otp_enabled IS NOT OLD.otp_enabled
+                OR NEW.is_active = 0 OR NEW.webui_access = 0
+              BEGIN
+                DELETE FROM player_devices WHERE user_id = OLD.id;
+                DELETE FROM player_pairings WHERE user_id = OLD.id;
+              END;
+            `);
 
             // Clear ephemeral streams
             db.exec('DELETE FROM current_streams');

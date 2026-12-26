@@ -41,6 +41,11 @@ if (Buffer.from(ENCRYPTION_KEY, 'hex').length !== 32) {
 
 export { JWT_SECRET, ENCRYPTION_KEY };
 
+// Bind a signed login to the OTP configuration it actually verified.
+export function otpSessionTag(encryptedSecret) {
+  return crypto.createHmac('sha256', JWT_SECRET).update('otp-session:').update(encryptedSecret).digest('base64url');
+}
+
 export function encrypt(text) {
   if (!text) return text;
   try {

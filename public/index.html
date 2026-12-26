@@ -47,7 +47,7 @@
             <a class="nav-link" href="#" data-view="ai" id="nav-ai" data-i18n="ai_title">AI assistant</a>
           </li>
         </ul>
-        <div class="d-flex align-items-center gap-2">
+        <div class="d-flex flex-wrap align-items-center gap-2">
           <img id="language-flag" src="flags/gb.svg" width="20" height="14" alt="">
           <select id="language-selector" class="form-select form-select-sm bg-dark text-light border-secondary w-auto" data-i18n-label="selectLanguage">
             <option value="en" data-flag="flags/gb.svg">English</option>
@@ -55,6 +55,7 @@
             <option value="fr" data-flag="flags/fr.svg">Français</option>
             <option value="el" data-flag="flags/gr.svg">Ελληνικά</option>
           </select>
+          <button id="my-devices" class="btn btn-outline-primary btn-sm" data-action="action-my-devices" data-i18n="myDevices" hidden>My devices</button>
           <button class="btn btn-outline-info btn-sm" data-action="action-show-change-password" data-i18n="change_password">Change Password</button>
           <button class="btn btn-outline-warning btn-sm" data-action="action-show-otp" data-i18n="setup_2fa">2FA</button>
           <button class="btn btn-outline-secondary btn-sm" data-action="action-logout" data-i18n="logout">Logout</button>
@@ -1192,6 +1193,27 @@
             <div id="login-error" class="alert alert-danger d-none"></div>
             <button type="submit" class="btn btn-primary w-100" id="login-btn" data-i18n="login">Login</button>
           </form>
+          <a id="player-login-link" class="btn btn-outline-primary w-100 mt-3 py-2" href="/player-login.html">
+            <i class="bi bi-play-circle me-1" aria-hidden="true"></i> <span data-i18n="playerLogin">Login to Web Player</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="devices-modal" tabindex="-1" aria-labelledby="devices-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 id="devices-title" class="modal-title" data-i18n="myDevices">My devices</h5>
+          <button class="btn-close" data-bs-dismiss="modal" data-i18n-label="close"></button>
+        </div>
+        <div class="modal-body">
+          <p data-i18n="deviceHelp">Revoking a device signs it out of the Web Player.</p>
+          <ul id="player-devices" class="list-group" aria-live="polite"></ul>
+        </div>
+        <div class="modal-footer">
+          <a href="/player-login.html#approve" class="btn btn-outline-primary" data-i18n="pairManual">Enter a device code</a>
         </div>
       </div>
     </div>

@@ -272,6 +272,9 @@ export const playerChannelsJson = async (req, res) => {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const catalogType = req.query.type || '';
+    if (user.is_share_guest || (req.query.token && !user.deviceId && !/^[a-f0-9-]{36}$/i.test(req.query.token))) {
+      res.setHeader('X-Player-Compatibility', 'off');
+    }
     if (!['', 'live', 'movie', 'series'].includes(catalogType)) return res.status(400).json({ error: 'Invalid catalog type' });
     const seriesSummary = req.query.series === 'summary';
     const catalogParams = catalogType ? [user.id, catalogType] : [user.id];
@@ -282,7 +285,8 @@ export const playerChannelsJson = async (req, res) => {
     const host = getBaseUrl(req);
       const cacheKey = `${user.is_share_guest ? 'guest' : 'user'}_${user.id}_${user.token_version || 0}_${host}_${playbackAuthPath}_${tokenParam}_${catalogType || 'all'}_${seriesSummary ? 'summary' : 'expanded'}`;
 
-    const cached = !user.is_share_guest && channelsJsonCache.get(cacheKey);
+    const cacheable = !user.is_share_guest && !user.deviceId;
+    const cached = cacheable && channelsJsonCache.get(cacheKey);
     if (cached?.expiresAt > Date.now()) {
       res.setHeader('Content-Type', 'application/json');
       return res.send(cached.json);
@@ -465,7 +469,7 @@ export const playerChannelsJson = async (req, res) => {
     jsonOutput += ']';
 
     const bytes = Buffer.byteLength(jsonOutput);
-    if (!user.is_share_guest && bytes <= CHANNELS_JSON_CACHE_BYTES) {
+    if (cacheable && bytes <= CHANNELS_JSON_CACHE_BYTES) {
       for (const [key, entry] of channelsJsonCache) {
         if (entry.expiresAt <= Date.now()) channelsJsonCache.delete(key);
       }
