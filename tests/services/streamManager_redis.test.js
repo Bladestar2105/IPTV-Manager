@@ -67,6 +67,46 @@ describe.skipIf(!process.env.REDIS_TEST_BINARY)('StreamManager with real Redis a
     expect(await owner.getAll()).toHaveLength(1);
   });
 
+  it.each(['user', 'provider'])('isolates same-IP devices during simultaneous admission at the %s limit', async limit => {
+    const start = (manager, deviceId) => manager.reserve(deviceId,
+      { ...user, deviceId, max_connections: limit === 'user' ? 1 : 2 }, 'Live', 'ip', null,
+      [{ ...provider, max_connections: limit === 'provider' ? 1 : 2 }]);
+    const results = await Promise.all([start(owner, 'a'), start(other, 'b')]);
+    expect(results.filter(result => result.provider)).toHaveLength(1);
+    expect(results).toContainEqual({ error: limit });
+    expect(await owner.getAll()).toHaveLength(1);
+  });
+
+  it('isolates Redis device sockets through foreign-owner zaps, stale cleanup and legacy index removal', async () => {
+    const a = { ...user, deviceId: 'player-a', max_connections: 2 };
+    const b = { ...user, deviceId: 'player-b', max_connections: 2 };
+    const providers = [{ id: 1, max_connections: 2 }];
+    const resource = { destroy: vi.fn() };
+    await owner.reserve('a1', a, 'News', 'ip', resource, providers);
+    await other.reserve('b1', b, 'Live', 'ip', null, providers);
+    await other.cleanupUser(1, 'ip', a.deviceId);
+    expect(resource.destroy).toHaveBeenCalledOnce();
+    expect(await other.hasReservation('b1')).toBeTruthy();
+    await owner.reserve('a2', a, 'Live', 'ip', null, providers);
+    expect(await other.getProviderConnectionCount(1)).toBe(2);
+    expect(await other.getUserConnectionCount(1)).toBe(2);
+    expect(await other.isSessionActive(1, 'ip', 'Live', 1, a.deviceId)).toBe(true);
+    expect(await other.isSessionActive(1, 'ip', 'Live', 1)).toBe(false);
+    expect(JSON.stringify(await other.getAll())).not.toContain(a.deviceId);
+    await other.add('legacy', user, 'Live', 'ip', null, 1);
+    await owner.add('a3', a, 'Live', 'ip', null, 1);
+    expect(await other.getUserConnectionCount(1)).toBe(3);
+    await owner.cleanupUser(1, 'ip');
+    expect(await other.hasReservation('legacy')).toBeFalsy();
+    const record = JSON.parse(await owner.redis.hGet('iptv:streams', 'a3'));
+    record.last_activity = Date.now() - 300000;
+    await owner.redis.hSet('iptv:streams', 'a3', JSON.stringify(record));
+    await owner.cleanupStaleStreams();
+    expect((await other.getAll()).map(s => s.id)).toEqual(['b1']);
+    expect(await owner.remove('b1')).toBe(true);
+    expect(await owner.redis.keys('iptv:user_idx:*')).toEqual([]);
+  });
+
   it('reuses one logical session across independent owners', async () => {
     const results = await Promise.all([
       owner.reserve('a', user, 'Same', 'ip', null, [provider], { dedupe: false }),
@@ -241,6 +281,18 @@ describe.skipIf(!process.env.REDIS_TEST_BINARY)('StreamManager with real Redis a
     expect(await other.remove('alive')).toBe(false);
     expect(await other.recoverStoppedOwner('alive', owner.ownerId)).toBe(false);
     expect(await owner.redis.hExists('iptv:streams', 'alive')).toBeTruthy();
+  });
+
+  it('rejects a device replacement when the previous Redis owner cannot confirm termination', async () => {
+    const player = { ...user, deviceId: 'player-a' };
+    await owner.reserve('active', player, 'Live', 'ip', null, [provider]);
+    vi.spyOn(owner, 'remove').mockResolvedValue(false);
+    expect(await other.cleanupUser(1, 'ip', player.deviceId)).toBe(false);
+    const replacement = { destroy: vi.fn() };
+    const result = await other.reserve('replacement', player, 'Live', 'ip', replacement, [provider]);
+    expect(result).not.toHaveProperty('provider');
+    expect(replacement.destroy).toHaveBeenCalledOnce();
+    expect((await owner.getAll()).map(s => s.id)).toEqual(['active']);
   });
 
   it('retains unknown legacy rows despite matching Docker process IDs', async () => {

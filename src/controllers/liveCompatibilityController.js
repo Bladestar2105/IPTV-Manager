@@ -181,6 +181,8 @@ class LiveConversion {
       if (!res.headersSent && !res.destroyed) fail(res, 504);
     }, 25000);
     try {
+      if (user.deviceId && await streamManager.cleanupUser(user.id, req.ip, user.deviceId) === false) return this.stop(503);
+      if (this.destroyed) return;
       const { provider, error } = await streamManager.reserve(this.id, user, channel.name, req.ip, this, getProviderCandidates(user.id, channel));
       if (!provider) return this.stop(error === 'cancelled' ? 403 : 429);
       this.grant.providerId = provider.id;

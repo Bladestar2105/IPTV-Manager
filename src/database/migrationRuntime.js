@@ -206,6 +206,12 @@ export function migrateCurrentStreamsLastActivity(db) {
   }
 }
 
+export function migrateCurrentStreamsPlaybackContext(db) {
+  if (!db.prepare('PRAGMA table_info(current_streams)').all().some(column => column.name === 'playback_context')) {
+    db.exec("ALTER TABLE current_streams ADD COLUMN playback_context TEXT NOT NULL DEFAULT ''");
+  }
+}
+
 export function migrateEpgDownloadAttempts(db) {
   for (const [table, column] of [['epg_sources', 'last_attempt'], ['providers', 'last_epg_attempt']]) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) {

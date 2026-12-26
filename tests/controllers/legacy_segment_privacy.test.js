@@ -169,7 +169,7 @@ describe('legacy HLS segments reuse the protected resource relay', () => {
   ])('keeps active child responses alive during %s refresh with real stream deduplication', async (url, name) => {
     const { default: manager } = await vi.importActual('../../src/services/streamManager.js');
     const db = new Database(':memory:');
-    db.exec('CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER)');
+    db.exec("CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER,playback_context TEXT NOT NULL DEFAULT '')");
     db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, is_active INTEGER, token_version INTEGER, expiry_date TEXT); INSERT INTO users VALUES (1, 1, 0, NULL)');
     manager.init(db, null);
     const destroyed = vi.fn();
@@ -200,7 +200,7 @@ describe('legacy HLS segments reuse the protected resource relay', () => {
   ])('deduplicates raw streams only after %s is known to return continuous media', async (url, name) => {
     const { default: manager } = await vi.importActual('../../src/services/streamManager.js');
     const db = new Database(':memory:');
-    db.exec('CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER)');
+    db.exec("CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER,playback_context TEXT NOT NULL DEFAULT '')");
     db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, is_active INTEGER, token_version INTEGER, expiry_date TEXT); INSERT INTO users VALUES (1, 1, 0, NULL)');
     manager.init(db, null);
     const destroyed = vi.fn();
@@ -230,7 +230,7 @@ describe('legacy HLS segments reuse the protected resource relay', () => {
   ])('releases the initial %s MP4 reservation while preserving an active playback', async (url, name) => {
     const { default: manager } = await vi.importActual('../../src/services/streamManager.js');
     const db = new Database(':memory:');
-    db.exec('CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER)');
+    db.exec("CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER,playback_context TEXT NOT NULL DEFAULT '')");
     db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, is_active INTEGER, token_version INTEGER, expiry_date TEXT); INSERT INTO users VALUES (1, 1, 0, NULL)');
     manager.init(db, null);
     const destroyed = vi.fn();
@@ -260,7 +260,7 @@ describe('legacy HLS segments reuse the protected resource relay', () => {
   it('registers a series manifest alongside its existing child session without destroying it', async () => {
     const { default: manager } = await vi.importActual('../../src/services/streamManager.js');
     const db = new Database(':memory:');
-    db.exec('CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER)');
+    db.exec("CREATE TABLE current_streams (id TEXT PRIMARY KEY,user_id INTEGER,username TEXT,channel_name TEXT,start_time INTEGER,last_activity INTEGER,ip TEXT,worker_pid INTEGER,provider_id INTEGER,playback_context TEXT NOT NULL DEFAULT '')");
     db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, is_active INTEGER, token_version INTEGER, expiry_date TEXT); INSERT INTO users VALUES (1, 1, 0, NULL)');
     manager.init(db, null);
     const destroyed = vi.fn();

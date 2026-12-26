@@ -82,7 +82,8 @@ export function initDb(isPrimary) {
       last_activity INTEGER,
       ip TEXT,
       worker_pid INTEGER,
-      provider_id INTEGER
+      provider_id INTEGER,
+      playback_context TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS admin_users (
@@ -380,6 +381,7 @@ export function initDb(isPrimary) {
             migrations.migrateProviderSyncState(db);
             migrations.migrateCurrentStreamsProviderId(db);
             migrations.migrateCurrentStreamsLastActivity(db);
+            migrations.migrateCurrentStreamsPlaybackContext(db);
             migrations.migrateProviderLastEpgUpdate(db);
             migrations.migrateEpgDownloadAttempts(db);
             migrations.migrateUserPlainPassword(db);

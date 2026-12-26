@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { get as httpGet } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,10 @@ import { suiteClient } from '../fixtures/suiteClient.js';
 vi.mock('node-fetch', async original => ({ ...await original(), default: vi.fn() }));
 vi.mock('node:child_process', async original => ({ ...await original(), spawn: vi.fn() }));
 vi.mock('geoip-lite', () => ({ default: { lookup: () => ({ country: 'US' }) } }));
+vi.mock('systeminformation', () => ({ default: {
+  networkStats: async () => [], fsSize: async () => [], cpu: async () => ({cores: 2}),
+  mem: async () => ({active: 1, total: 2}), currentLoad: async () => ({currentLoad: 0})
+} }));
 const directory = mkdtempSync(join(tmpdir(), 'iptv-conversion-'));
 process.env.DATA_DIR = directory;
 process.env.LIVE_COMPATIBILITY_MAX = '1';
@@ -20,6 +25,7 @@ const { default: app } = await import('../../src/app.js');
 const { encrypt } = await import('../../src/utils/crypto.js');
 const { default: streamManager } = await import('../../src/services/streamManager.js');
 const { sweepConversions } = await import('../../src/controllers/liveCompatibilityController.js');
+const { getStatistics, terminateActiveStream } = await import('../../src/controllers/systemStatisticsController.js');
 const { maintainSpool } = await import('../../src/services/liveEncoder.js');
 const client = suiteClient(app.set('trust proxy', 'loopback'));
 const credentials = { username: 'test', password: 'pass' };
@@ -29,6 +35,15 @@ const get = (url, cookie = '') => client.get(url).set({ ...headers, cookie });
 const start = (body = {}, cookie) => post('/api/player/compatibility', { channelId: 1, profile: '720p', ...body }, cookie);
 const cookieOf = result => result.headers['set-cookie'][0].split(';')[0];
 const login = async () => cookieOf(await post('/api/player/login', credentials).expect(200));
+function direct(cookie, id = 1, format = 'ts') {
+  const url = get(`/live/token/auth/${id}.${format}?token=device`).url;
+  return new Promise((resolve, reject) => {
+    httpGet(url, { headers: { ...headers, cookie } }, res => {
+      res.resume();
+      resolve(res);
+    }).on('error', reject);
+  });
+}
 const transport = Buffer.alloc(3 * 188);
 for (let i = 0; i < transport.length; i += 188) {
   transport[i] = 0x47;
@@ -45,14 +60,16 @@ beforeAll(() => {
     (1,'Primary',1,'https://provider.test','private-account',?,1)`).run(encrypt('private-key'));
   db.exec(`INSERT INTO provider_channels(id,provider_id,remote_stream_id,name) VALUES(1,1,77,'News');
     INSERT INTO user_categories(id,user_id,name) VALUES(1,1,'TV'), (2,2,'TV');
-    INSERT INTO user_channels(id,user_category_id,provider_channel_id,granted_by_admin) VALUES(1,1,1,0),(2,2,1,1);`);
+    INSERT INTO provider_channels(id,provider_id,remote_stream_id,name) VALUES(3,1,78,'Sports');
+    INSERT INTO user_channels(id,user_category_id,provider_channel_id,granted_by_admin) VALUES(1,1,1,0),(2,2,1,1),(3,1,3,0);`);
 });
 
 beforeEach(() => {
   db.exec(`DELETE FROM player_devices; DELETE FROM temporary_tokens;
-    UPDATE users SET is_active=1,token_version=0,expiry_date=NULL,allowed_countries=NULL;
+    UPDATE users SET is_active=1,token_version=0,expiry_date=NULL,allowed_countries=NULL,max_connections=2;
+    UPDATE providers SET max_connections=1;
     UPDATE user_channels SET authorization_revoked=0;
-    UPDATE provider_channels SET stream_type='live',metadata='{}',remote_stream_id=77;`);
+    UPDATE provider_channels SET stream_type='live',metadata='{}',remote_stream_id=77 WHERE id=1;`);
   fetch.mockReset().mockImplementation(async () => {
     const input = new PassThrough();
     input.write(transport);
@@ -92,6 +109,112 @@ it('limits inputs to authorized clear live channels and fixed profiles', async (
   await start(credentials).expect(409);
   expect(fetch).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
+});
+
+it('keeps two devices behind one IP independent across direct play, zapping, HLS, stop and revocation', async () => {
+  db.exec('UPDATE providers SET max_connections=2');
+  const a = await login();
+  const b = await login();
+  const first = await direct(a, 3);
+  const other = await direct(b);
+  expect([first.statusCode, other.statusCode]).toEqual([200, 200]);
+  expect(await streamManager.getUserConnectionCount(1)).toBe(2);
+  const replacement = await direct(a);
+  expect(replacement.statusCode).toBe(200);
+  await vi.waitFor(() => expect(first.destroyed).toBe(true));
+  expect(await streamManager.getProviderConnectionCount(1)).toBe(2);
+  expect(other.destroyed).toBe(false);
+  const stats = {json: vi.fn()};
+  await getStatistics({ user: {is_admin: true} }, stats);
+  const active = stats.json.mock.calls[0][0].active_streams;
+  expect(active).toHaveLength(2);
+  expect(JSON.stringify(active)).not.toMatch(/playback_context|deviceId/);
+
+  const { body: { id, manifest } } = await start({ token: 'device' }, a).expect(200);
+  await vi.waitFor(() => expect(replacement.destroyed).toBe(true));
+  const segment = manifest.replace('index.m3u8', 'part0.ts');
+  await Promise.all([get(segment, a).expect(200), get(segment, a).expect(200), get(segment, b).expect(403)]);
+  await start({token: 'device'}, b).expect(429);
+  expect(await streamManager.getAll()).toHaveLength(2);
+  expect(await streamManager.getUserConnectionCount(1)).toBe(2);
+  await post('/player/compatibility/' + id + '/stop', {}, a).expect(204);
+  expect(encoder.kill).toHaveBeenCalledOnce();
+  expect(await streamManager.getAll()).toHaveLength(1);
+
+  const again = await direct(a);
+  expect(again.statusCode).toBe(200);
+  await post('/api/player/logout', {}, a).expect(200);
+  await vi.waitFor(() => expect(again.destroyed).toBe(true), {timeout: 4000});
+  expect(other.destroyed).toBe(false);
+  const [last] = await streamManager.getAll();
+  expect(last.channel_name).toBe('News');
+  const res = { json: vi.fn() };
+  await terminateActiveStream({ user: {is_admin: true}, params: {streamId: last.id} }, res);
+  expect(res.json).toHaveBeenCalledWith({success: true});
+  await vi.waitFor(() => expect(other.destroyed).toBe(true));
+  expect(await streamManager.getAll()).toHaveLength(0);
+}, 10000);
+
+it('replaces the same device input when live MP4 is requested without a transcode flag', async () => {
+  const cookie = await login();
+  const playing = await direct(cookie);
+  expect(playing.statusCode).toBe(200);
+  spawn.mockImplementationOnce(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      exitCode: null, signalCode: null, kill() { this.signalCode = 'SIGKILL'; this.emit('close', null); }
+    });
+    child.stdout.write('ftyp');
+    return child;
+  });
+  const replacement = await direct(cookie, 1, 'mp4');
+  try {
+    expect(replacement.statusCode).toBe(200);
+    await vi.waitFor(() => expect(playing.destroyed).toBe(true));
+    expect(await streamManager.getAll()).toHaveLength(1);
+  } finally {
+    replacement.destroy();
+    playing.destroy();
+    await vi.waitFor(async () => expect(await streamManager.getAll()).toHaveLength(0));
+  }
+});
+
+it.each(['users', 'providers'])('does not share a one-connection limit in %s between devices', async table => {
+  db.exec('UPDATE providers SET max_connections=2');
+  db.exec(`UPDATE ${table} SET max_connections=1`);
+  const a = await login();
+  const b = await login();
+  const playing = await direct(a);
+  expect(playing.statusCode).toBe(200);
+  expect((await direct(b)).statusCode).toBe(403);
+  expect((await direct(b, 3)).statusCode).toBe(403);
+  await start({token: 'device'}, b).expect(429);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(playing.destroyed).toBe(false);
+  playing.destroy();
+  await vi.waitFor(async () => expect(await streamManager.getAll()).toHaveLength(0));
+});
+
+it('abandons a replacement when the device’s previous stream cannot confirm shutdown', async () => {
+  const cookie = await login();
+  const playing = await direct(cookie);
+  expect(playing.statusCode).toBe(200);
+  const [original] = await streamManager.getAll();
+  try {
+    vi.spyOn(streamManager, 'cleanupUser').mockResolvedValue(false);
+    expect((await direct(cookie, 3)).statusCode).toBe(503);
+    await start({token: 'device'}, cookie).expect(503);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    vi.spyOn(streamManager, 'cleanupSession').mockResolvedValueOnce(false);
+    expect((await direct(cookie)).statusCode).toBe(503);
+    expect((await streamManager.getAll()).map(s => s.id)).toEqual([original.id]);
+    expect(playing.destroyed).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    playing.destroy();
+    await vi.waitFor(async () => expect(await streamManager.getAll()).toHaveLength(0));
+  }
 });
 
 it('uses one slot across concurrent starts and segments, with a browser-bound temporary session', async () => {
@@ -135,9 +258,9 @@ it('binds segments and stop to the initiating device, and rechecks every grant',
   await get(segment, tv).expect(200);
   db.exec("UPDATE users SET allowed_countries='DE'");
   await get(segment, tv).set('x-forwarded-for', '8.8.8.8').expect(403);
-  db.exec('UPDATE users SET allowed_countries=NULL; UPDATE provider_channels SET remote_stream_id=99');
+  db.exec('UPDATE users SET allowed_countries=NULL; UPDATE provider_channels SET remote_stream_id=99 WHERE id=1');
   await get(manifest, tv).expect(403);
-  db.exec('UPDATE provider_channels SET remote_stream_id=77; UPDATE user_channels SET authorization_revoked=1');
+  db.exec('UPDATE provider_channels SET remote_stream_id=77 WHERE id=1; UPDATE user_channels SET authorization_revoked=1');
   await get(segment, tv).expect(403);
   db.exec('UPDATE user_channels SET authorization_revoked=0; DELETE FROM player_devices');
   await get(segment, tv).expect(403);

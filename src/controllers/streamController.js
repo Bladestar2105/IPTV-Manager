@@ -129,7 +129,7 @@ export const proxyMpd = async (req, res) => {
       streamManager.remove(connectionId);
       return;
     }
-    upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl: selectedUrl || upstreamUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, releaseSession: () => streamManager.remove(connectionId) });
+    upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl: selectedUrl || upstreamUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, parallel: true, releaseSession: () => streamManager.remove(connectionId) });
     if (!upstream) return;
     const contentType = upstream.headers.get('content-type');
     if (contentType) res.setHeader('Content-Type', contentType);
@@ -189,7 +189,7 @@ export const proxyLive = async (req, res) => {
     if (reqExt !== 'm3u8' || wantsTranscode || channel.playlist_url) {
         if (!await reserveChannelSession(connectionId, user, channel, req, res, channel.name, {
           cleanupUser: true,
-          dedupe: wantsTranscode,
+          dedupe: wantsTranscode || (Boolean(user.deviceId) && reqExt === 'mp4'),
           delayMs: 100
         })) return;
     }
@@ -258,7 +258,6 @@ export const proxyLive = async (req, res) => {
     }
     upstream = await preparePlaybackMedia(req, res, user, upstream, { headers: fetchHeaders, sourceUrl: selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: channel.name, connectionId, releaseSession: cleanup, mediaPrefix });
     if (!upstream) return;
-    await streamManager.cleanupSession(user.id, req.ip, channel.name, channel.provider_id, connectionId);
     res.setHeader(
       'Content-Type',
       reqExt === 'mp3' ? 'audio/mpeg' : (reqExt === 'aac' ? 'audio/aac' : 'video/mp2t')
@@ -471,7 +470,6 @@ export const proxyTimeshift = async (req, res) => {
     if (await sendPlaybackDocument(res, upstream)) { streamManager.remove(connectionId); return; }
     upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl: selectedUrl || remoteUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, releaseSession: () => streamManager.remove(connectionId) });
     if (!upstream) return;
-    await streamManager.cleanupSession(user.id, req.ip, sessionName, channel.provider_id, connectionId);
     res.setHeader('Content-Type', 'video/mp2t');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');

@@ -1,11 +1,13 @@
 import { formatDbError } from '../database/sqliteWrites.js';
 import { resolveBudget } from '../utils/env.js';
-import { randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { expiryEpoch } from '../utils/stalker.js';
 
 const REDIS_KEY_STREAMS = 'iptv:streams';
 const REDIS_PREFIX_USER = 'iptv:user_idx:';
 const REDIS_PREFIX_CONTROL = 'iptv:stream_control:';
+// Keep the device identifier out of the stream ledger. Legacy sockets share the empty context.
+const playbackContext = deviceId => deviceId ? hash('sha256', deviceId) : '';
 const REDIS_TOUCH_SCRIPT = `
 local json = redis.call('HGET', KEYS[1], ARGV[1])
 if not json then return 0 end
@@ -22,16 +24,20 @@ local userSessions = {}
 local providerSessions = {}
 local active = {}
 local userCount = 0
+local function sameSession(stream)
+  return stream.user_id == data.user_id and stream.channel_name == data.channel_name
+    and stream.ip == data.ip and (stream.playback_context or '') == data.playback_context
+end
 for _, json in ipairs(streams) do
   local stream = cjson.decode(json)
   if stream.user_id == data.user_id then
-    local key = cjson.encode({stream.channel_name, stream.ip, stream.provider_id})
+    local key = cjson.encode({stream.channel_name, stream.ip, stream.provider_id, stream.playback_context or ''})
     if not userSessions[key] then userCount = userCount + 1; userSessions[key] = true end
-    if stream.channel_name == data.channel_name and stream.ip == data.ip then active[tostring(stream.provider_id)] = true end
+    if sameSession(stream) then active[tostring(stream.provider_id)] = true end
   end
   local providerKey = tostring(stream.provider_id)
   if not providerSessions[providerKey] then providerSessions[providerKey] = {} end
-  providerSessions[providerKey][cjson.encode({stream.channel_name, stream.ip, stream.user_id})] = true
+  providerSessions[providerKey][cjson.encode({stream.channel_name, stream.ip, stream.user_id, stream.playback_context or ''})] = true
 end
 local userFull = false
 for _, provider in ipairs(providers) do
@@ -43,11 +49,11 @@ for _, provider in ipairs(providers) do
     if active[id] or providerMax <= 0 or count < providerMax then
       data.provider_id = provider.id
       redis.call('HSET', KEYS[1], data.id, cjson.encode(data))
-      redis.call('SET', KEYS[2], data.id)
+      if data.playback_context == '' then redis.call('SET', KEYS[2], data.id) end
       local result = {id}
       for _, json in ipairs(streams) do
         local stream = cjson.decode(json)
-        if stream.user_id == data.user_id and stream.channel_name == data.channel_name and stream.ip == data.ip and tostring(stream.provider_id) == id then
+        if sameSession(stream) and tostring(stream.provider_id) == id then
           table.insert(result, stream.id)
         end
       end
@@ -165,16 +171,16 @@ class StreamManager {
       if (this.db) {
         try {
           this.stmtAdd = this.db.prepare(`
-            INSERT OR REPLACE INTO current_streams (id, user_id, username, channel_name, start_time, last_activity, ip, worker_pid, provider_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO current_streams (id, user_id, username, channel_name, start_time, last_activity, ip, worker_pid, provider_id, playback_context)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `);
           this.stmtRemove = this.db.prepare('DELETE FROM current_streams WHERE id = ?');
-          this.stmtCleanup = this.db.prepare('SELECT id FROM current_streams WHERE user_id = ? AND ip = ?');
-          this.stmtFindSameSession = this.db.prepare('SELECT id FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? AND id != ?');
+          this.stmtCleanup = this.db.prepare('SELECT id FROM current_streams WHERE user_id = ? AND ip = ? AND playback_context = ?');
+          this.stmtFindSameSession = this.db.prepare('SELECT id FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? AND playback_context = ? AND id != ?');
           this.stmtGetAll = this.db.prepare('SELECT * FROM current_streams');
-          this.stmtCountUser = this.db.prepare('SELECT COUNT(*) as count FROM (SELECT DISTINCT channel_name, ip, provider_id FROM current_streams WHERE user_id = ?)');
-          this.stmtCountProvider = this.db.prepare('SELECT COUNT(*) as count FROM (SELECT DISTINCT channel_name, ip, user_id FROM current_streams WHERE provider_id = ?)');
-          this.stmtIsActive = this.db.prepare('SELECT 1 FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? LIMIT 1');
+          this.stmtCountUser = this.db.prepare('SELECT COUNT(*) as count FROM (SELECT DISTINCT channel_name, ip, provider_id, playback_context FROM current_streams WHERE user_id = ?)');
+          this.stmtCountProvider = this.db.prepare('SELECT COUNT(*) as count FROM (SELECT DISTINCT channel_name, ip, user_id, playback_context FROM current_streams WHERE provider_id = ?)');
+          this.stmtIsActive = this.db.prepare('SELECT 1 FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? AND playback_context = ? LIMIT 1');
           this.stmtTouch = this.latencyDb.prepare('UPDATE current_streams SET last_activity = ? WHERE id = ?');
           this.stmtGetById = this.db.prepare('SELECT * FROM current_streams WHERE id = ?');
           this.stmtDeleteByPid = this.db.prepare('DELETE FROM current_streams WHERE worker_pid = ?');
@@ -205,7 +211,7 @@ class StreamManager {
 
   async reserve(id, user, channelName, ip, resource, providers, options = {}) {
     await this.cleanupStaleStreams();
-    const data = { id, user_id: user.id, username: user.username, channel_name: channelName,
+    const data = { id, user_id: user.id, username: user.username, channel_name: channelName, playback_context: playbackContext(user.deviceId),
       start_time: Date.now(), last_activity: Date.now(), ip, worker_pid: this.pid, owner_id: this.ownerId, instance_id: this.instanceId };
     let provider;
     let predecessors = [];
@@ -224,11 +230,11 @@ class StreamManager {
       this.db.transaction(() => {
         const userCount = this.stmtCountUser.get(user.id).count;
         for (const candidate of providers) {
-          const active = this.stmtIsActive.get(user.id, ip, channelName, candidate.id);
+          const active = this.stmtIsActive.get(user.id, ip, channelName, candidate.id, data.playback_context);
           if (!active && user.max_connections > 0 && userCount >= user.max_connections) { error = 'user'; continue; }
           if (!active && candidate.max_connections > 0 && this.stmtCountProvider.get(candidate.id).count >= candidate.max_connections) continue;
-          predecessors = this.stmtFindSameSession.all(user.id, ip, channelName, candidate.id, id).map(stream => stream.id);
-          this.stmtAdd.run(id, user.id, user.username ?? null, channelName, data.start_time, data.last_activity, ip, this.pid, candidate.id);
+          predecessors = this.stmtFindSameSession.all(user.id, ip, channelName, candidate.id, data.playback_context, id).map(stream => stream.id);
+          this.stmtAdd.run(id, user.id, user.username ?? null, channelName, data.start_time, data.last_activity, ip, this.pid, candidate.id, data.playback_context);
           provider = candidate;
           break;
         }
@@ -238,7 +244,10 @@ class StreamManager {
     if (resource && !this.redis) this.localStreams.set(id, resource);
     this.sessionPredecessors.set(id, predecessors);
     this.lastTouchAt.set(id, data.last_activity);
-    if (options.dedupe !== false) await this.cleanupSession(user.id, ip, channelName, provider.id, id);
+    if (options.dedupe !== false && await this.cleanupSession(user.id, ip, channelName, provider.id, id, user.deviceId) === false) {
+      await this.remove(id);
+      return { error: 'cancelled' };
+    }
     const current = this.db.prepare(`SELECT * FROM ${user.is_admin ? 'admin_users' : 'users'} WHERE id = ?`).get(user.id);
     const expires = expiryEpoch(current?.expiry_date);
     let authorized = current?.is_active && (!expires || expires > Date.now() / 1000) &&
@@ -264,6 +273,7 @@ class StreamManager {
       id,
       user_id: user.id,
       username: user.username,
+      playback_context: playbackContext(user.deviceId),
       channel_name: channelName,
       start_time: Date.now(),
       last_activity: Date.now(),
@@ -274,24 +284,21 @@ class StreamManager {
       provider_id: providerId
     };
 
-    if (dedupe) {
-      await this.cleanupSession(user.id, ip, channelName, providerId, id);
-    }
+    if (dedupe && await this.cleanupSession(user.id, ip, channelName, providerId, id, user.deviceId) === false) return;
 
     if (this.redis) {
       try {
         await this.redisControlReady;
         const json = JSON.stringify(data);
         await this.redis.hSet(REDIS_KEY_STREAMS, id, json);
-        // Set User Index for fast cleanup
-        await this.redis.set(`${REDIS_PREFIX_USER}${user.id}:${ip}`, id);
+        if (!data.playback_context) await this.redis.set(`${REDIS_PREFIX_USER}${user.id}:${ip}`, id);
         // remove() clears the index only if it still points to this session.
       } catch (e) {
         console.error('Redis Add Error:', e);
       }
     } else if (this.db) {
       try {
-        this.stmtAdd.run(id, user.id, user.username, channelName, data.start_time, data.last_activity, ip, this.pid, providerId);
+        this.stmtAdd.run(id, user.id, user.username, channelName, data.start_time, data.last_activity, ip, this.pid, providerId, data.playback_context);
       } catch (e) {
         console.error('DB Add Error:', formatDbError(e));
       }
@@ -305,44 +312,26 @@ class StreamManager {
     this.lastTouchAt.set(id, data.last_activity);
   }
 
-  async cleanupSession(userId, ip, channelName, providerId = 0, excludeId = null) {
+  async cleanupSession(userId, ip, channelName, providerId = 0, excludeId = null, deviceId) {
     if (!userId || !ip || !channelName) return;
-    if (excludeId && this.sessionPredecessors.has(excludeId)) {
-      for (const id of this.sessionPredecessors.get(excludeId)) await this.remove(id);
-      return;
-    }
-
-    if (this.redis) {
-      try {
-        const all = await this.getAll();
-        const sameSessionIds = all
-          .filter(stream =>
-            stream.user_id === userId &&
-            stream.ip === ip &&
-            stream.channel_name === channelName &&
-            stream.provider_id === providerId &&
-            stream.id !== excludeId
-          )
-          .map(stream => stream.id);
-
-        for (const sessionId of sameSessionIds) {
-          await this.remove(sessionId);
-        }
-      } catch (e) {
-        console.error('Redis Session Cleanup Error:', e);
+    const predecessors = excludeId && this.sessionPredecessors.get(excludeId);
+    try {
+      let ids = predecessors;
+      if (!ids) {
+        const context = playbackContext(deviceId);
+        const rows = this.redis
+          ? (await this.getAll({ strict: true })).filter(s => s.user_id === userId && s.ip === ip &&
+            s.channel_name === channelName && s.provider_id === providerId && (s.playback_context || '') === context && s.id !== excludeId)
+          : this.stmtFindSameSession.all(userId, ip, channelName, providerId, context, excludeId || '');
+        ids = rows.map(row => row.id);
       }
-      return;
-    }
-
-    if (this.db) {
-      try {
-        const rows = this.stmtFindSameSession.all(userId, ip, channelName, providerId, excludeId || '');
-        for (const row of rows) {
-          await this.remove(row.id);
-        }
-      } catch (e) {
-        console.error('DB Session Cleanup Error:', formatDbError(e));
+      for (const id of ids) {
+        if (!await this.remove(id) && deviceId) return false;
       }
+    } catch (e) {
+      if (predecessors && !deviceId) throw e;
+      console.error('Stream session cleanup error:', formatDbError(e));
+      if (deviceId) return false;
     }
   }
 
@@ -446,27 +435,26 @@ class StreamManager {
 
   }
 
-  async cleanupUser(userId, ip) {
-    if (this.redis) {
-      try {
-        // Check index
-        const oldId = await this.redis.get(`${REDIS_PREFIX_USER}${userId}:${ip}`);
-        if (oldId) {
-          // Instead of just deleting from Redis, call remove() to trigger resource kill if local
-          await this.remove(oldId);
-        }
-      } catch (e) {
-        console.error('Redis Cleanup Error:', e);
+  async cleanupUser(userId, ip, deviceId) {
+    try {
+      if (!deviceId) {
+        const oldId = this.redis
+          ? await this.redis.get(`${REDIS_PREFIX_USER}${userId}:${ip}`)
+          : this.stmtCleanup?.get(userId, ip, '')?.id;
+        if (oldId) await this.remove(oldId);
+        return;
       }
-    } else if (this.db) {
-      try {
-        const row = this.stmtCleanup.get(userId, ip);
-        if (row) {
-          await this.remove(row.id);
-        }
-      } catch (e) {
-        console.error('DB Cleanup Error:', formatDbError(e));
+      // A device can have parallel media sockets. The last-stream index only tracks legacy clients.
+      const context = playbackContext(deviceId);
+      const rows = this.redis
+        ? (await this.getAll({ strict: true })).filter(s => s.user_id === userId && s.ip === ip && s.playback_context === context)
+        : this.stmtCleanup.all(userId, ip, context);
+      for (const row of rows) {
+        if (!await this.remove(row.id)) return false;
       }
+    } catch (e) {
+      console.error('Stream user cleanup error:', formatDbError(e));
+      if (deviceId) return false;
     }
   }
 
@@ -671,11 +659,9 @@ class StreamManager {
         const all = await this.getAll();
         const userStreams = all.filter(s => s.user_id === userId);
 
-        // Smart Counting: Count unique sessions (Content + IP + Provider)
-        // This allows a single user to open multiple connections (sockets) for the same content
-        // on the same IP without consuming multiple "slots".
+        // Multiple sockets for the same playback share one slot.
         const uniqueSessions = new Set(userStreams.map(s =>
-          `${s.channel_name}|${s.ip}|${s.provider_id}`
+          JSON.stringify([s.channel_name, s.ip, s.provider_id, s.playback_context || ''])
         ));
 
         return uniqueSessions.size;
@@ -703,9 +689,8 @@ class StreamManager {
       try {
         const all = await this.getAll();
         const providerStreams = all.filter(s => s.provider_id === providerId);
-        // Smart Counting: Count unique sessions (Channel + IP + User)
         const uniqueSessions = new Set(providerStreams.map(s =>
-          `${s.channel_name}|${s.ip}|${s.user_id}`
+          JSON.stringify([s.channel_name, s.ip, s.user_id, s.playback_context || ''])
         ));
         return uniqueSessions.size;
       } catch (e) {
@@ -724,19 +709,21 @@ class StreamManager {
     return 0;
   }
 
-  async isSessionActive(userId, ip, channelName, providerId) {
+  async isSessionActive(userId, ip, channelName, providerId, deviceId) {
     await this.cleanupStaleStreams();
+    const context = playbackContext(deviceId);
 
     if (this.redis) {
       try {
         const all = await this.getAll();
-        return all.some(s => s.user_id === userId && s.ip === ip && s.channel_name === channelName && s.provider_id === providerId);
+        return all.some(s => s.user_id === userId && s.ip === ip && s.channel_name === channelName &&
+          s.provider_id === providerId && (s.playback_context || '') === context);
       } catch {
         return false;
       }
     } else if (this.db) {
       try {
-        return !!this.stmtIsActive.get(userId, ip, channelName, providerId);
+        return !!this.stmtIsActive.get(userId, ip, channelName, providerId, context);
       } catch {
         return false;
       }

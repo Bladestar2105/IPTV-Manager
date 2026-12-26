@@ -234,7 +234,7 @@ export function getProviderCandidates(userId, originalProvider) {
     return pool;
 }
 
-export async function findAvailableProvider(userId, originalProvider, reqIp, sessionName) {
+export async function findAvailableProvider(userId, originalProvider, reqIp, sessionName, deviceId) {
     const pool = getProviderCandidates(userId, originalProvider);
 
     for (const p of pool) {
@@ -244,8 +244,7 @@ export async function findAvailableProvider(userId, originalProvider, reqIp, ses
         const pId = p.id;
         const pMaxConnections = p.max_connections;
 
-        // Requests for the same user/IP/channel session share one capacity slot.
-        isSessionActive = await streamManager.isSessionActive(userId, reqIp, sessionName, pId);
+        isSessionActive = await streamManager.isSessionActive(userId, reqIp, sessionName, pId, deviceId);
         if (isSessionActive) {
             return p;
         }
@@ -277,7 +276,7 @@ export function shareGuestAllowed(user, channel) {
 export async function ensureUserConnectionAvailable(user, reqIp, sessionName, providerId) {
   if (!(user.max_connections > 0)) return true;
 
-  const isSessionActiveForUser = await streamManager.isSessionActive(user.id, reqIp, sessionName, providerId);
+  const isSessionActiveForUser = await streamManager.isSessionActive(user.id, reqIp, sessionName, providerId, user.deviceId);
   if (isSessionActiveForUser) return true;
 
   const active = await streamManager.getUserConnectionCount(user.id);
@@ -318,7 +317,7 @@ export async function reserveGrantedResourceSession(connectionId, user, channelI
   }
   // A grant already contains this account's upstream URL and headers. Switching
   // accounts here would charge a different provider than the one being used.
-  if (!await streamManager.isSessionActive(user.id, req.ip, sessionName, provider.id) && provider.max_connections > 0 &&
+  if (!await streamManager.isSessionActive(user.id, req.ip, sessionName, provider.id, user.deviceId) && provider.max_connections > 0 &&
       await streamManager.getProviderConnectionCount(provider.id) >= provider.max_connections) {
     res.status(403).send('Provider max connections reached');
     return false;
@@ -344,7 +343,7 @@ export function applyProviderToChannel(channel, provider) {
 
 async function findActiveProvider(user, provider, req, sessionName) {
   for (const candidate of getProviderCandidates(user.id, provider)) {
-    if (await streamManager.isSessionActive(user.id, req.ip, sessionName, candidate.id)) return candidate;
+    if (await streamManager.isSessionActive(user.id, req.ip, sessionName, candidate.id, user.deviceId)) return candidate;
   }
   return null;
 }
@@ -422,7 +421,7 @@ export async function inspectPlaybackResponse(req, res, upstream, sourceUrl, pla
   return { kind: sniffClientManifest(mediaPrefix), mediaPrefix };
 }
 
-export async function preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId, providerId, channelName, connectionId, releaseSession, mediaPrefix }) {
+export async function preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId, providerId, channelName, connectionId, releaseSession, mediaPrefix, parallel = false }) {
   if (req.aborted || res.destroyed) {
     discardBody(upstream);
     throw new Error('Media client disconnected');
@@ -432,7 +431,18 @@ export async function preparePlaybackMedia(req, res, user, upstream, { headers, 
     ((!type || /^application\/octet-stream(?:;|$)/i.test(type)) && /\.(?:mp4|m4s|m4a|m4v|cmfv|cmfa)(?:[?#]|$)/i.test(sourceUrl || ''));
   if (!mp4 && upstream.status !== 206) {
     const prefix = mediaPrefix ?? await playbackMediaPrefix(req, res, upstream);
-    if (isTransportStreamPrefix(prefix) || !isMp4Prefix(prefix)) return upstream;
+    if (isTransportStreamPrefix(prefix) || !isMp4Prefix(prefix)) {
+      // Only replace an older response after classifying the new one. DASH chunks can overlap.
+      if (connectionId && !parallel &&
+          await streamManager.cleanupSession(user.id, req.ip, channelName, providerId, connectionId, user.deviceId) === false) {
+        discardBody(upstream);
+        streamManager.localStreams.delete(connectionId);
+        await releaseSession();
+        if (!res.destroyed) res.sendStatus(503);
+        return null;
+      }
+      return upstream;
+    }
   }
   const context = withUpstreamCookies(headers, upstream, sourceUrl);
   // Each entry starts its own opaque playback. Subsequent ranges reuse that
@@ -460,7 +470,10 @@ export async function preparePlaybackMedia(req, res, user, upstream, { headers, 
 export async function reserveChannelSession(connectionId, user, channel, req, res, sessionName, options = {}) {
   const activeProvider = options.dedupe === false ? await findActiveProvider(user, channel, req, sessionName) : null;
   if (options.cleanupUser && !activeProvider) {
-    await streamManager.cleanupUser(user.id, req.ip);
+    if (await streamManager.cleanupUser(user.id, req.ip, user.deviceId) === false) {
+      res.sendStatus(503);
+      return false;
+    }
   }
 
   if (!await ensureUserConnectionAvailable(user, req.ip, sessionName, activeProvider?.id || channel.provider_id)) {
@@ -468,7 +481,7 @@ export async function reserveChannelSession(connectionId, user, channel, req, re
     return false;
   }
 
-  const availableProvider = activeProvider || await findAvailableProvider(user.id, channel, req.ip, sessionName);
+  const availableProvider = activeProvider || await findAvailableProvider(user.id, channel, req.ip, sessionName, user.deviceId);
   if (!availableProvider) {
     res.status(403).send('Provider max connections reached across all accounts');
     return false;
@@ -497,7 +510,7 @@ export async function reserveProviderSession(connectionId, user, provider, req, 
     return null;
   }
 
-  const availableProvider = activeProvider || await findAvailableProvider(user.id, provider, req.ip, sessionName);
+  const availableProvider = activeProvider || await findAvailableProvider(user.id, provider, req.ip, sessionName, user.deviceId);
   if (!availableProvider) {
     res.status(403).send('Provider max connections reached across all accounts');
     return null;
