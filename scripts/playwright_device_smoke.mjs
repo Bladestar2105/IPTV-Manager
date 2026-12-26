@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { checkSegment } from './live_hls_smoke.mjs';
 import { generateSecret, generateSync } from 'otplib';
 
 async function credentials(page, username, password, secret) {
@@ -52,18 +52,43 @@ async function checkOutput(page, manifest, width) {
   const part = new URL(files[0], manifest).href;
   const segment = await page.request.get(part);
   assert.equal(segment.status(), 200);
-  const input = await segment.body();
-  const {streams, packets} = JSON.parse(execFileSync(process.env.FFPROBE_BIN || 'ffprobe', [
-    '-v', 'error', '-of', 'json', '-show_streams', '-show_packets', '-f', 'mpegts', 'pipe:0'
-  ], {input}));
-  const [video, audio] = streams;
-  assert.deepEqual([video.codec_name, video.profile, video.pix_fmt, video.width, video.height, video.r_frame_rate],
-    ['h264', 'Main', 'yuv420p', width, width * 9 / 16, '25/1']);
-  assert.deepEqual([audio.codec_name, audio.profile, audio.channels], ['aac', 'LC', 2]);
-  assert.ok(Math.abs(video.start_time - audio.start_time) < 0.1);
-  assert.match(packets.find(p => p.codec_type === 'video').flags, /K/);
-  console.log(`ffprobe confirmed H.264 Main and stereo AAC-LC. A/V offset ${Math.round((video.start_time - audio.start_time) * 1000)} ms`);
+  checkSegment(await segment.body(), width);
   return part;
+}
+
+async function checkBlockedStart(page, start, manifest, count) {
+  // Simulate the autoplay policy on this element only. Keep real HLS refreshes and the real deadline.
+  await page.evaluate(() => {
+    const video = document.querySelector('#video');
+    video.autoplay = false;
+    video.play = () => Promise.reject(new DOMException('Gesture required', 'NotAllowedError'));
+  });
+  let playlists = 0;
+  const track = response => { if (response.url().endsWith('/index.m3u8') && response.ok()) playlists++; };
+  page.on('response', track);
+  await start();
+  const play = page.locator('#playback-play');
+  await play.waitFor();
+  const first = await manifest();
+  assert.equal(count(), 1);
+  assert.doesNotMatch(await page.innerText('#player-status'), /HLS · H.264/);
+  const started = Date.now();
+  await page.waitForResponse(r => r.url().endsWith('/stop') && r.ok(), {timeout: 25000});
+  page.off('response', track);
+  assert.ok(playlists > 1, 'The paused client must still have refreshed its playlist');
+  assert.equal(count(), 0);
+  assert.equal((await page.request.get(first)).status(), 410);
+  console.log(`Blocked autoplay released the conversion after ${Date.now() - started} ms with ${playlists} playlist requests`);
+
+  await page.click('#playback-retry');
+  await play.waitFor();
+  assert.notEqual(await manifest(), first);
+  await page.evaluate(() => { delete document.querySelector('#video').play; });
+  await checkMedia(page, () => play.click(), 1536, 440);
+  await page.getByText('HLS · H.264 + AAC', {exact: true}).waitFor();
+  await page.locator('#video').evaluate(video => video.pause());
+  assert.equal(count(), 1);
+  await page.locator('#video').evaluate(video => video.play());
 }
 
 export async function checkDevicePlayback({ browser, baseUrl, username, password, db, encrypt, live, sourceStart }) {
@@ -135,7 +160,7 @@ export async function checkDevicePlayback({ browser, baseUrl, username, password
     assert.equal(count(), 0);
     await device.selectOption('#compatibility-mode', 'force');
     await device.selectOption('#compatibility-profile', 'original');
-    await checkMedia(device, () => row(0), 1536, 440);
+    await checkBlockedStart(device, () => row(0), manifest, count);
     await checkOutput(device, await manifest(), 1536);
 
     await phone.setViewportSize({width: 1360, height: 900});

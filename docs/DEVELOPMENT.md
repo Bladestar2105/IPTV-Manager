@@ -333,7 +333,16 @@ and FFmpeg with libx264, MPEG-2, AAC, AC-3 and E-AC-3 encoders. It generates
 media on loopback and uses an isolated Manager. Two browser contexts exercise
 pairing, two-factor authentication, direct play, automatic fallback, forced
 conversion, audio selection and revocation. The test checks decoded frames
-and tone frequency and inspects real HLS segments with ffprobe.
+and tone frequency and inspects real HLS segments with ffprobe. It simulates
+blocked autoplay on one video element and checks that the player releases
+the conversion despite ongoing playlist refreshes, then tests manual retry.
+
+The Ubuntu validation job runs `node scripts/playwright_audio_smoke.mjs --live-smoke`
+under a two-minute limit. This mode needs the system FFmpeg and ffprobe
+but no installed browser. It sends paced MPEG-2 + E-AC-3 through the real
+conversion endpoint and checks authenticated, advancing HLS output, cleanup
+and return to direct playback. Set `FFMPEG_BIN` and `FFPROBE_BIN` to test
+specific binaries.
 
 For manual testing, run `node scripts/playwright_audio_smoke.mjs --demo`.
 Use the printed local URL and temporary credentials. Choose Auto and 720p,
@@ -634,6 +643,13 @@ independent connections for shared accounting; optional Redis integration tests
 accept `REDIS_TEST_BINARY` pointing to a local `redis-server` and create their
 own isolated socket/server. No upstream credentials or production Redis are
 needed. Browser smoke tests retain their temporary-data isolation.
+
+Stream reservations include a hash of the server-authenticated Web Player
+device ID. Only sockets within the same device, account, IP, channel and
+provider share capacity. Legacy requests keep an empty device context.
+Keep this distinction in both the Redis reservation script and SQLite
+queries, including cleanup and diagnostic counts. Never take the device ID
+from playback parameters or return the hash in statistics.
 
 The whole-source Ponytail follow-up also exercises malformed M3U headers in a
 child process, M3U body limits/fallback promotion, hidden current grants, current

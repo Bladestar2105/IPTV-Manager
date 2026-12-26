@@ -102,7 +102,9 @@ describe('application wiring smoke checks', () => {
     const workflow = readRepoFile('.github/workflows/package.yml');
     const validate = workflow.slice(workflow.indexOf('  validate:'), workflow.indexOf('  build-docker:'));
     expect(validate).toContain('FFMPEG_BIN: /usr/bin/ffmpeg');
+    expect(validate).toContain('FFPROBE_BIN: /usr/bin/ffprobe');
     expect(validate).toMatch(/apt-get install [^\n]*\bffmpeg\b[\s\S]*npm ci/);
+    expect(validate).toMatch(/npm ci[\s\S]*run: node scripts\/playwright_audio_smoke\.mjs --live-smoke/);
   });
 
   it('uses the Alpine FFmpeg package before installing production npm dependencies', () => {

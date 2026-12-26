@@ -282,6 +282,10 @@ Select **Mobile (720p)** to reduce bandwidth. For audio problems alone, use
 **Fix Audio (Transcode)** to keep the original video. Conversion adds delay
 and requires server CPU. See [profiles and limits](docs/CONFIGURATION.md#live-video-conversion).
 
+If the browser blocks autoplay, tap **Play**. A converted stream that has
+not started playing within 20 seconds of receiving the playlist is stopped
+to release its encoder. Choose **Retry** to start a new session.
+
 ### Stream Session Cleanup (Live / VOD / Series / Catch-up)
 To prevent stale sessions from blocking new playback with false `Max connections reached` / `HTTP 403` responses, stream session cleanup is applied across **Live TV, Movies, Series, and Catch-up**.
 
@@ -289,6 +293,11 @@ User and provider capacity are reserved atomically in SQLite or Redis. When a
 stream belongs to another worker, Manager asks its owner to close the resource
 and waits for acknowledgement before freeing capacity. An unreachable remote
 owner retains its slot rather than allowing an unconfirmed replacement.
+Each signed-in Web Player device counts separately even when two devices
+share a network and watch the same channel. Switching channels or logging
+out on one device leaves the other playing. One video conversion per user
+is allowed, regardless of the connection limit.
+
 The web player offers **Load more** for live, movie and series catalogs.
 It loads each catalog when its tab is first opened, then reuses it. Series are
 shown as folders; their episodes load when opened, so the default live list

@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FFMPEG_BIN: /usr/bin/ffmpeg
+      FFPROBE_BIN: /usr/bin/ffprobe
     permissions:
       contents: read
     steps:
@@ -65,6 +66,10 @@ jobs:
           test_data_dir="$(mktemp -d)"
           trap 'rm -rf "$test_data_dir"' EXIT
           DATA_DIR="$test_data_dir" npm test
+
+      - name: Verify live HLS encoding with Ubuntu FFmpeg
+        timeout-minutes: 2
+        run: node scripts/playwright_audio_smoke.mjs --live-smoke
 
       - name: Build
         run: npm run build

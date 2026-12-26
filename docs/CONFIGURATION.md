@@ -291,6 +291,10 @@ Allow at least 25 seconds for the start request through a reverse proxy.
 The server times out after 25 seconds at startup, 15 seconds without a new
 playlist during playback or about 30 seconds without media requests. A
 conversion lasts at most six hours and ends sooner if authorization expires.
+Once the start request succeeds, the Web Player waits up to 20 seconds for
+video frames and an advancing playback clock. This includes the time to tap
+**Play** if autoplay is blocked. Playlist refreshes do not extend the startup
+deadline. Pausing after successful playback does not restart this timer.
 Each encoder uses two video encoding threads and two decoder threads. The
 server checks a 64 MiB rolling disk budget per conversion. FFmpeg limits
 individual allocations to 64 MiB and input pictures to 8,850,000 pixels.

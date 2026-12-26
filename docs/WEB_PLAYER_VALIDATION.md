@@ -57,6 +57,92 @@ arrived in 2.889 s and the abandoned stream was released after about 28 s
 from the final check. A delayed HEVC + E-AC-3 source with a 6 s header wait
 started in 9.24 s. A stalled input timed out after about 25 s.
 
+## Review follow-up on 2026-12-26
+
+### Regression commands and results
+
+The local macOS arm64 run used Node 26.8.2, Redis 8.12.2 on an isolated
+Unix socket, FFmpeg/ffprobe 9.1 and Chromium 148. Set `REDIS_TEST_BINARY`
+to a working local Redis executable or wrapper before running the suite.
+
+```sh
+npm run lint
+DATA_DIR="$(mktemp -d)" REDIS_TEST_BINARY="$REDIS_TEST_BINARY" npm test
+npm run build
+npm audit
+npm audit --omit=dev
+DATA_DIR="$(mktemp -d)" npm run test:playwright:smoke
+DATA_DIR="$(mktemp -d)" npm run test:playwright:ai
+node scripts/playwright_audio_smoke.mjs
+docker build --pull --progress=plain -t iptv-pr659-runtime:local .
+docker run --rm --tmpfs /data --security-opt seccomp=./docker/ai-seccomp.json --security-opt apparmor=iptv-manager-ai iptv-pr659-runtime:local node scripts/check-ai-runtime.mjs
+```
+
+All 217 suites passed with 2,985 passing tests. The one skip was the
+Linux-only bubblewrap process-tree test on macOS. The Docker preflight ran
+separately on Linux with the supplied AppArmor profile loaded on the daemon
+host. Lint, build, the browser checks and the synthetic AI interface test
+passed. Both audits reported zero known dependency vulnerabilities.
+
+### Connection ownership
+
+Before the fix, two same-account devices on one IP could replace one
+another on different channels or share a single slot on the same channel.
+Both SQLite and Redis reproduced the problem. Regression tests exercise
+both limits, channel changes, legacy sessions, parallel segment requests,
+stale entries, failed termination acknowledgements and administrator stop.
+
+An additional two-process loopback check used separate sign-ins, two live
+channels and one account with two slots. It passed with SQLite and Redis
+8.12.2. Device B kept its direct stream while A changed to B's channel,
+converted to HLS, stopped, resumed direct play and signed out. Ten parallel
+segment reads split between workers reused A's slot. A second conversion
+was denied. Lowering either limit to one blocked another device. Rotating
+the account token version left zero input connections and zero reservations.
+Two Chromium contexts also played the same channel simultaneously. B's
+video kept advancing after A switched to 720p HLS and logged out. In a
+separate check, requesting live MP4 without a transcode flag closed the
+previous same-device TS response and delivered an MP4 header.
+
+### Real encoding
+
+The Ubuntu validation job runs the following smoke with the system binaries.
+Each run uses isolated data and a loopback source. The two timings measure
+the request through receipt of the playlist URL, first before explicit stop
+and then before revocation.
+
+```sh
+FFMPEG_BIN=/usr/bin/ffmpeg FFPROBE_BIN=/usr/bin/ffprobe node scripts/playwright_audio_smoke.mjs --live-smoke
+```
+
+| Local Linux ARM64 container | FFmpeg and ffprobe | First start | Second start |
+| --- | --- | ---: | ---: |
+| Ubuntu 24.04, Node 24.24.0 | 6.1.1-3ubuntu5 | 2,903 ms | 2,919 ms |
+| Docker runtime with the two smoke scripts copied in | 9.1 | 2,809 ms | 2,912 ms |
+
+Both runs verified H.264 + AAC direct play before and after converting
+paced MPEG-2 + E-AC-3. Three advancing segments each began on a keyframe.
+FFprobe reported 1280×720 at 25 fps, H.264 Main yuv420p and stereo AAC-LC.
+Video minus audio start times were +21, −5 and −11 ms. Anonymous access
+failed. Stop and logout released the process, spool, lease and reservation.
+The Docker runtime also passed the non-root SQLite temporary table,
+standalone Compose and restricted AppArmor/seccomp sandbox checks.
+
+### Browser startup
+
+The Chromium test used the browser's default autoplay policy and simulated
+a rejected play promise on the player element. The 20-second deadline
+stopped a conversion after 12 playlist requests. Manual retry acquired a
+fresh session. The translated **Play** action started video with the 440 Hz
+tone, and pause and resume preserved the session. The direct and automatic
+720p controls reached the first picture with tone in 270 ms and 3,143 ms.
+Estimated 720p delay at 14 s was 2,887 ms. A separate WebKit 26.4
+check exercised the same Play action and pause/resume. Rapid profile, audio
+and channel changes in Chromium produced five successful starts and five
+confirmed stops. Switching channels and then changing Force to Off during
+a pending start stopped the old conversion and played the selected channel
+directly once. No vehicle hardware was involved.
+
 ## Limits
 
 These results cover a local test pattern and browser-decoded audio. Physical

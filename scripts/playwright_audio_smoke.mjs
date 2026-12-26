@@ -7,16 +7,18 @@ import { Agent, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import bcrypt from 'bcrypt';
-import { chromium } from 'playwright';
 
 const secret = () => randomBytes(16).toString('hex');
 const demo = process.argv.includes('--demo');
+const liveSmoke = process.argv.includes('--live-smoke');
 const username = demo ? 'demo' : secret();
 const password = demo ? secret().slice(0, 12) : secret();
 const codecs = ['aac', 'ac3', 'eac3'];
-const live = ['H.264 + AAC', 'H.264 + AC-3', 'H.264 + E-AC-3', 'MPEG-2 + AAC'];
+const live = ['H.264 + AAC', 'H.264 + AC-3', 'H.264 + E-AC-3', liveSmoke ? 'MPEG-2 + E-AC-3' : 'MPEG-2 + AAC'];
 const cwd = process.cwd();
-if (process.env.FFMPEG_BIN?.includes('/')) process.env.FFMPEG_BIN = resolve(process.env.FFMPEG_BIN);
+for (const key of ['FFMPEG_BIN', 'FFPROBE_BIN']) {
+  if (process.env[key]?.includes('/')) process.env[key] = resolve(process.env[key]);
+}
 const dir = mkdtempSync(join(tmpdir(), 'iptv-audio-'));
 Object.assign(process.env, {
   DATA_DIR: dir, JWT_SECRET: secret(), ENCRYPTION_KEY: secret(), REDIS_URL: ''
@@ -45,7 +47,7 @@ function liveStream(index, res) {
     '-map', '0:v', '-map', '1:a', '-map', '2:a',
     '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=deu',
     ...(mpeg2 ? ['-c:v', 'mpeg2video', '-bf', '0'] : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency']),
-    '-threads:v', '2', '-g', '25', '-b:v', '4M', '-c:a', codecs[index] || 'aac', '-ac', '2',
+    '-threads:v', '2', '-g', '25', '-b:v', '4M', '-c:a', codecs[index] || (liveSmoke ? 'eac3' : 'aac'), '-ac', '2',
     '-b:a', '160k', '-f', 'mpegts', 'pipe:1'
   ], {stdio: ['ignore', 'pipe', 'inherit']});
   child.on('error', () => res.destroy());
@@ -192,7 +194,7 @@ async function checkPlayback(browser, baseUrl, jwt, userId, codec) {
 let db, epgDb, upstream, manager, browser;
 const connect = Agent.prototype.createConnection;
 try {
-  const channels = demo ? live : [...live, ...codecs];
+  const channels = demo || liveSmoke ? live : [...live, ...codecs];
   const streams = new Map(channels.map((codec, index) => [`/live/source/fixture/${index + 1}.ts`,
     index < live.length ? res => liveStream(index, res) : makeStream(codec)]));
   // Keep dotenv and runtime files away from the invoking checkout.
@@ -243,12 +245,16 @@ try {
       process.once('SIGINT', resolve);
       process.once('SIGTERM', resolve);
     });
+  } else if (liveSmoke) {
+    const { checkLiveHls } = await import('./live_hls_smoke.mjs');
+    await checkLiveHls({ baseUrl, username, password, db, streamManager });
   } else {
-    browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+    const { chromium } = await import('playwright');
+    browser = await chromium.launch();
     const { checkDevicePlayback } = await import('./playwright_device_smoke.mjs');
     await checkDevicePlayback({ browser, baseUrl, username, password, db, encrypt, live, sourceStart: () => fixtureStarted });
   }
-  for (const codec of demo ? [] : codecs) {
+  for (const codec of browser ? codecs : []) {
     try {
       await checkPlayback(browser, baseUrl, generateToken(user), user.id, codec);
     } catch (error) {
