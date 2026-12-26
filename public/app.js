@@ -1709,7 +1709,7 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     availableEpgSources = [];
     editingShareToken = null;
     globalSelectedChannels.clear();
-    for (const id of ['shares-list-tbody', 'stalker-device-list', 'backups-tbody', 'sync-logs-tbody', 'epg-select-list', 'selected-user-label', 'otp-secret-text', 'editing-share-name-display']) {
+    for (const id of ['shares-list-tbody', 'stalker-device-list', 'player-devices', 'backups-tbody', 'sync-logs-tbody', 'epg-select-list', 'selected-user-label', 'otp-secret-text', 'editing-share-name-display']) {
       const element = document.getElementById(id);
       if (element) element.innerHTML = '';
     }
@@ -3730,6 +3730,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 4. Simple action buttons (no args)
     const actionMap = {
         'action-logout': handleLogout,
+        'action-my-devices': showMyDevices,
         'action-show-change-password': showChangePasswordModal,
         'action-show-otp': showOtpModal,
         'action-generate-user': generateUser,
@@ -5121,6 +5122,7 @@ function applyPermissions({preserveUserState = false} = {}) {
     window.aiUI?.syncActor();
     if (!currentUser) return;
     const isAdmin = currentUser.is_admin;
+    document.getElementById('my-devices').hidden = isAdmin;
     if (!isAdmin) clearAdminSensitiveState();
     const userSection = document.getElementById('user-section');
     if (userSection) userSection.classList.toggle('d-none', !isAdmin);
@@ -5268,6 +5270,61 @@ async function handleLogin(event) {
     }
   } finally {
     setLoadingState(loginBtn, false);
+  }
+}
+
+async function showMyDevices() {
+  const list = document.getElementById('player-devices');
+  const state = document.createElement('li');
+  state.className = 'list-group-item';
+  state.textContent = t('loading');
+  list.replaceChildren(state);
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('devices-modal')).show();
+  if (!window.isSecureContext) {
+    state.textContent = t('https_required');
+    return;
+  }
+  const session = getToken();
+  try {
+    const devices = await fetchJSON('/api/player/devices');
+    if (!state.isConnected) return;
+    state.textContent = t('noPlayerDevices');
+    state.hidden = devices.length > 0;
+    for (const device of devices) {
+      const row = document.createElement('li');
+      row.className = 'list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center';
+      const info = document.createElement('div');
+      info.className = 'text-break';
+      info.textContent = device.label;
+      for (const [key, time] of [['lastUsed', device.last_used], ['expires', device.expires_at]]) {
+        const detail = document.createElement('small');
+        detail.className = 'd-block';
+        detail.textContent = t(key) + ' · ' + new Date(time * 1000).toLocaleString(currentLang);
+        info.append(detail);
+      }
+      const revoke = document.createElement('button');
+      revoke.className = 'btn btn-outline-secondary revoke-device py-2';
+      revoke.textContent = t('revokeDevice');
+      revoke.setAttribute('aria-label', revoke.textContent + ' ' + device.label);
+      revoke.onclick = async () => {
+        if (getToken() !== session || !confirm(t('confirmRevoke') + ' ' + device.label)) return;
+        revoke.disabled = true;
+        try {
+          await fetchJSON('/api/player/revoke', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: device.id})
+          });
+          row.remove();
+          state.hidden = list.children.length > 1;
+        } catch {
+          revoke.disabled = false;
+          if (row.isConnected) showToast(t('revokeFailed'), 'danger');
+        }
+      };
+      row.append(info, revoke);
+      list.append(row);
+    }
+  } catch {
+    state.textContent = t('loadingError');
   }
 }
 

@@ -102,16 +102,25 @@ describe('application wiring smoke checks', () => {
     const workflow = readRepoFile('.github/workflows/package.yml');
     const validate = workflow.slice(workflow.indexOf('  validate:'), workflow.indexOf('  build-docker:'));
     expect(validate).toContain('FFMPEG_BIN: /usr/bin/ffmpeg');
+    expect(validate).toContain('FFPROBE_BIN: /usr/bin/ffprobe');
     expect(validate).toMatch(/apt-get install [^\n]*\bffmpeg\b[\s\S]*npm ci/);
+    expect(validate).toMatch(/npm ci[\s\S]*run: node scripts\/playwright_audio_smoke\.mjs --live-smoke/);
   });
 
   it('uses the Alpine FFmpeg package before installing production npm dependencies', () => {
     const dockerfile = readRepoFile('Dockerfile');
 
-    expect(dockerfile).toMatch(/^RUN apk add --no-cache .*\bffmpeg\b/m);
+    expect(dockerfile).toMatch(/^RUN apk upgrade --no-cache && apk add --no-cache .*\bffmpeg\b/m);
     expect(dockerfile).toContain('ENV FFMPEG_BIN=/usr/bin/ffmpeg');
     expect(dockerfile.indexOf('ENV FFMPEG_BIN=/usr/bin/ffmpeg'))
-      .toBeLessThan(dockerfile.indexOf('RUN npm ci --omit=dev'));
+      .toBeLessThan(dockerfile.indexOf('npm ci --omit=dev'));
+  });
+
+  it('starts the Docker runtime and sandbox check without npm', () => {
+    const dockerfile = readRepoFile('Dockerfile');
+    const workflow = readRepoFile('.github/workflows/package.yml');
+    expect(dockerfile).toContain('CMD ["node", "src/server.js"]');
+    expect(workflow).toContain('iptv-manager:runtime-check node scripts/check-ai-runtime.mjs');
   });
 
   it('ships language flag icons and plain option labels', () => {

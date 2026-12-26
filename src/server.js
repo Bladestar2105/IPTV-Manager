@@ -15,6 +15,7 @@ import db, { initDb, openLatencyDbConnection } from './database/db.js';
 import epgDb, { initEpgDb } from './database/epgDb.js';
 import { dropOrphanedStagingTables, resetAbandonedEpgImports, startEpgStageMaintenance } from './services/epgImportService.js';
 import streamManager from './services/streamManager.js';
+import { sweepConversions } from './controllers/liveCompatibilityController.js';
 import { startSyncScheduler, startEpgScheduler, startCleanupScheduler, startGeoIpUpdater } from './services/schedulerService.js';
 import { startWalMaintenance } from './services/walMaintenanceService.js';
 import { resolveBudget } from './utils/env.js';
@@ -90,6 +91,9 @@ let redisClient = null;
 
   if (cluster.isPrimary) {
     process.env.IPTV_STREAM_INSTANCE_ID = streamManager.instanceId;
+    const sweep = pid => sweepConversions(pid).catch(() => console.warn('Live compatibility cleanup failed'));
+    await sweep();
+    setInterval(sweep, 15000).unref();
     // Create default admin
     await createDefaultAdmin();
 
@@ -134,6 +138,7 @@ let redisClient = null;
       // Cleanup streams for this worker
       try {
         await streamManager.cleanupWorkerStreams(worker.process.pid);
+        await sweep(worker.process.pid);
       } catch(e) { console.error('Cleanup error:', e); }
 
       // A dead worker keeps neither a runtime lease nor a hydrated credential.

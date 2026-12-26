@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FFMPEG_BIN: /usr/bin/ffmpeg
+      FFPROBE_BIN: /usr/bin/ffprobe
     permissions:
       contents: read
     steps:
@@ -65,6 +66,10 @@ jobs:
           test_data_dir="$(mktemp -d)"
           trap 'rm -rf "$test_data_dir"' EXIT
           DATA_DIR="$test_data_dir" npm test
+
+      - name: Verify live HLS encoding with Ubuntu FFmpeg
+        timeout-minutes: 2
+        run: node scripts/playwright_audio_smoke.mjs --live-smoke
 
       - name: Build
         run: npm run build
@@ -112,13 +117,17 @@ jobs:
           tags: iptv-manager:runtime-check
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Verify SQLite temporary storage as the runtime user
+      - name: Verify runtime packages and SQLite temporary storage as the runtime user
         run: |
           docker run --rm --network none --tmpfs /data iptv-manager:runtime-check \
             node --input-type=module -e '
             import assert from "node:assert/strict";
+            import { existsSync } from "node:fs";
             import { openSqliteConnection } from "./src/database/sqliteConnection.js";
             assert.notEqual(process.getuid(), 0);
+            for (const path of ["/usr/local/lib/node_modules/npm", "/usr/bin/python3", "/usr/bin/g++", "/usr/bin/make"]) {
+              assert.equal(existsSync(path), false, path + " is a build-only dependency");
+            }
             const db = openSqliteConnection(":memory:");
             try {
               assert.equal(process.env.SQLITE_TMPDIR, "/data/sqlite-tmp");
@@ -148,7 +157,7 @@ jobs:
             security+=(--security-opt apparmor=iptv-manager-ai)
           fi
           docker run --name iptv-ai-runtime-check "${security[@]}" \
-            iptv-manager:runtime-check npm run check:ai-runtime
+            iptv-manager:runtime-check node scripts/check-ai-runtime.mjs
 
       - name: Push verified Docker image
         if: github.event_name != 'pull_request'

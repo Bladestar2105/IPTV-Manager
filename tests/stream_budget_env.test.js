@@ -15,7 +15,7 @@ const openDb = () => {
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE current_streams (
     id TEXT PRIMARY KEY, user_id INTEGER, username TEXT, channel_name TEXT,
-    start_time INTEGER, last_activity INTEGER, ip TEXT, worker_pid INTEGER, provider_id INTEGER
+    start_time INTEGER, last_activity INTEGER, ip TEXT, worker_pid INTEGER, provider_id INTEGER, playback_context TEXT NOT NULL DEFAULT ''
   );`);
   databases.push(db);
   return db;

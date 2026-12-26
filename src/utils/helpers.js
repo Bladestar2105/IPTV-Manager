@@ -239,6 +239,7 @@ export function redactUrl(url) {
     // Redact share-management tokens while preserving any query string.
     redacted = redacted.replace(/(\/api\/shares\/)[^/?#]+/gi, '$1********');
     redacted = redacted.replace(/(\/api\/proxy\/resource\/)[^/?#]+/gi, '$1********');
+    redacted = redacted.replace(/(\/player\/compatibility\/)[^/?#\s]+/gi, '$1********');
     redacted = redacted.replace(/(\/r\/)[^/?#\s]+/gi, '$1********');
 
     // Public share slugs are bearer credentials too.

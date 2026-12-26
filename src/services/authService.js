@@ -2,10 +2,12 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import db from '../database/db.js';
-import { decrypt, JWT_SECRET } from '../utils/crypto.js';
+import { decrypt, JWT_SECRET, otpSessionTag } from '../utils/crypto.js';
 import { getSetting, getCookie } from '../utils/helpers.js';
 import { expiryEpoch } from '../utils/stalker.js';
 import { isIpAllowedForUser } from './geoIpService.js';
+import { getPlayerDevice } from './playerDeviceService.js';
+import { directMetadataUrl } from '../utils/clientResourcePolicy.js';
 import { JWT_EXPIRES_IN, BCRYPT_ROUNDS, AUTH_CACHE_TTL, AUTH_CACHE_MAX_SIZE, AUTH_CACHE_CLEANUP_INTERVAL } from '../config/constants.js';
 
 // Authentication Cache
@@ -122,6 +124,7 @@ export function generateToken(user) {
       is_active: user.is_active,
       is_admin: user.is_admin,
       role: user.is_admin ? 'admin' : 'user',
+      ...(user.otp_enabled && user.otp_secret ? { otp_tag: otpSessionTag(user.otp_secret) } : {}),
       token_version: user.token_version || 0
     },
     JWT_SECRET,
@@ -174,6 +177,18 @@ export async function getXtreamUser(req, { fresh = false } = {}) {
   const username = (req.params.username || req.query.username || '').trim();
   const password = (req.params.password || req.query.password || '').trim();
   const token = (req.query.token || req.params.token || '').trim();
+
+  if (token === 'device') {
+    // This marker selects cookie auth only on endpoints used by the Web Player.
+    const path = req.baseUrl + req.path;
+    if (req.query.username != null || req.query.password != null || req.query.token !== token) return null;
+    if (path !== '/api/player/channels.json' && path !== '/api/epg/schedule' &&
+        !(path === '/player_api.php' && req.query.action === 'get_series_info') &&
+        !(path === '/api/proxy/image' && !req.query.provider_id && directMetadataUrl(req.query.url)) &&
+        !/^\/(?:live(?:\/mpd)?|movie|series|timeshift)\/token\/auth\//.test(path)) return null;
+    req.res.set('Cache-Control', 'private, no-store');
+    return getPlayerDevice(req);
+  }
 
   let user = null;
 

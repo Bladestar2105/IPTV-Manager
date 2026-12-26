@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { JWT_SECRET } from '../utils/crypto.js';
+import { JWT_SECRET, otpSessionTag } from '../utils/crypto.js';
 import db from '../database/db.js';
 import { expiryEpoch } from '../utils/stalker.js';
 import { isIpAllowedForUser } from '../services/geoIpService.js';
@@ -63,6 +63,8 @@ export function authenticateToken(req, res, next) {
         is_admin: !!user.is_admin,
         provider_access: dbUser.provider_access ? 1 : 0,
         otp_enabled: !!dbUser.otp_enabled,
+        ...(dbUser.otp_enabled && dbUser.otp_secret && user.otp_tag === otpSessionTag(dbUser.otp_secret)
+          ? { otp_authenticated: true } : {}),
         // The version this request was authenticated with. Carried on so a
         // long-running operation can compare it again later: the check above is
         // only true at this instant, and a password reset during the request

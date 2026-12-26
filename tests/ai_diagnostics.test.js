@@ -104,12 +104,14 @@ describe('read-only local AI diagnosis',()=>{
     const now=Date.now();
     const insert=db.prepare('INSERT INTO current_streams(id,user_id,username,channel_name,start_time,last_activity,ip,worker_pid,provider_id) VALUES(?,?,?,?,?,?,?,?,?)');
     for(const [id,userId,name,ip,age] of [['first',701,'Visible news','192.0.2.1',0],['socket',701,'Visible news','192.0.2.1',0],['second',701,'A movie','192.0.2.1',0],['stale',701,'Old stream','192.0.2.2',86400000],['foreign',702,'Foreign private stream','198.51.100.1',0]]) insert.run(id,userId,'private username',name,now-age,now-age,ip,process.pid,801);
+    db.prepare(`INSERT INTO current_streams(id,user_id,channel_name,start_time,last_activity,ip,worker_pid,provider_id,playback_context)
+      VALUES('player',701,'Visible news',?,?,'192.0.2.1',?,801,'opaque-context')`).run(now,now,process.pid);
     const before=db.prepare('SELECT * FROM current_streams ORDER BY id').all();
     const result=await readOnly({selected_ids:[1102]});
-    expect(finding(result,'local_user_connections')).toMatchObject({certainty:'proven',value:{active_sessions:2,configured_limit:2,limit_reached:true,stale_records_ignored:1,backend:'sqlite'}});
+    expect(finding(result,'local_user_connections')).toMatchObject({certainty:'proven',value:{active_sessions:3,configured_limit:2,limit_reached:true,stale_records_ignored:1,backend:'sqlite'}});
     expect(finding(result,'new_connection_may_be_blocked')).toMatchObject({certainty:'possible'});
     expect(db.prepare('SELECT * FROM current_streams ORDER BY id').all()).toEqual(before);
-    expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|198\.51\.100|private username|Foreign private stream/);
+    expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|198\.51\.100|private username|Foreign private stream|opaque-context/);
   });
   it('reads Redis session evidence without cleaning up stale sessions or writing indexes',async()=>{
     const now=Date.now(),records={};

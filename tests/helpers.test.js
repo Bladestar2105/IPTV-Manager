@@ -218,6 +218,8 @@ describe('redactUrl', () => {
       .toBe('request to https://manager.example/r/******** failed');
     expect(redactUrl('https://manager.example/api/proxy/resource/encrypted-grant/image.png?tpl0=42'))
       .toBe('https://manager.example/api/proxy/resource/********/image.png?tpl0=42');
+    expect(redactUrl('/player/compatibility/private-session/part1.ts'))
+      .toBe('/player/compatibility/********/part1.ts');
     expect(redactUrl('/live/segment/user/pass/seg.ts?data=encrypted-url&base=encrypted-headers'))
       .toBe('/live/segment/user/********/seg.ts?data=********&base=********');
   });

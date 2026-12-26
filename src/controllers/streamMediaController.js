@@ -117,7 +117,6 @@ export const proxyMovie = async (req, res) => {
         if (await sendPlaybackDocument(res, upstream)) { cleanup(); return; }
         upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl, channelId: channel.user_channel_id || channel.id, providerId: channel.provider_id, channelName: sessionName, connectionId, releaseSession: cleanup, mediaPrefix });
         if (!upstream) return;
-        await streamManager.cleanupSession(user.id, req.ip, sessionName, channel.provider_id, connectionId);
         res.status(upstream.status);
 
         const contentType = upstream.headers.get('content-type');
@@ -240,7 +239,6 @@ export const proxySeries = async (req, res) => {
         if (await sendPlaybackDocument(res, upstream)) { cleanup(); return; }
         upstream = await preparePlaybackMedia(req, res, user, upstream, { headers, sourceUrl: result.selectedUrl || remoteUrl, channelId: seriesEpisode.user_channel_id, providerId: availableProvider.id, channelName: sessionName, connectionId, releaseSession: cleanup });
         if (!upstream) return;
-        await streamManager.cleanupSession(user.id, req.ip, sessionName, availableProvider.id, connectionId);
         res.status(upstream.status);
 
         const contentType = upstream.headers.get('content-type');

@@ -104,7 +104,8 @@ and the Docker job, so failed lint, tests, builds, or audits block publishing.
 
 Validation also provisions the pinned native ChatGPT runtime and requires
 `npm run check:ai-runtime` to pass as the non-root runner. The Docker job runs
-the same preflight in the built image with the supplied restricted profiles
+the same preflight with `node scripts/check-ai-runtime.mjs` in the built image
+with the supplied restricted profiles
 before publishing. Neither check signs in or submits a model request. This
 prevents a missing/blocked real sandbox from being mistaken for passing mock
 tests. A real Proxmox host remains a separate manual acceptance requirement.
@@ -327,10 +328,30 @@ days. Opening the player discards old path keys that could contain credentials.
 On browsers without a decoded byte counter a successful retry may be needed
 again next time.
 
-Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium and an
-FFmpeg build with libx264, AAC, AC-3 and E-AC-3 encoders. It uses generated
-media and an isolated local Manager. It checks decoded audio in the browser,
-without requiring speakers or a provider account.
+Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium, ffprobe
+and FFmpeg with libx264, MPEG-2, AAC, AC-3 and E-AC-3 encoders. It generates
+media on loopback and uses an isolated Manager. Two browser contexts exercise
+pairing, two-factor authentication, direct play, automatic fallback, forced
+conversion, audio selection and revocation. The test checks decoded frames
+and tone frequency and inspects real HLS segments with ffprobe. It simulates
+blocked autoplay on one video element and checks that the player releases
+the conversion despite ongoing playlist refreshes, then tests manual retry.
+
+The Ubuntu validation job runs `node scripts/playwright_audio_smoke.mjs --live-smoke`
+under a two-minute limit. This mode needs the system FFmpeg and ffprobe
+but no installed browser. It sends paced MPEG-2 + E-AC-3 through the real
+conversion endpoint and checks authenticated, advancing HLS output, cleanup
+and return to direct playback. Set `FFMPEG_BIN` and `FFPROBE_BIN` to test
+specific binaries.
+
+For manual testing, run `node scripts/playwright_audio_smoke.mjs --demo`.
+Use the printed local URL and temporary credentials. Choose Auto and 720p,
+then switch from H.264 + AAC to MPEG-2 + AAC. For pairing use a second browser
+profile on the same host to enter the displayed code at
+`/player-login.html#approve`. A separate physical phone needs a shared HTTPS
+deployment. Stop the demo with Ctrl+C to remove its temporary data.
+See the [Web Player validation results](WEB_PLAYER_VALIDATION.md) for measured
+startup, live delay, resource use and test limitations.
 
 For VOD movie and series playback the Web Player can request server-side track
 metadata with `tracks=true`. Selecting a server-side subtitle track adds an
@@ -622,6 +643,13 @@ independent connections for shared accounting; optional Redis integration tests
 accept `REDIS_TEST_BINARY` pointing to a local `redis-server` and create their
 own isolated socket/server. No upstream credentials or production Redis are
 needed. Browser smoke tests retain their temporary-data isolation.
+
+Stream reservations include a hash of the server-authenticated Web Player
+device ID. Only sockets within the same device, account, IP, channel and
+provider share capacity. Legacy requests keep an empty device context.
+Keep this distinction in both the Redis reservation script and SQLite
+queries, including cleanup and diagnostic counts. Never take the device ID
+from playback parameters or return the hash in statistics.
 
 The whole-source Ponytail follow-up also exercises malformed M3U headers in a
 child process, M3U body limits/fallback promotion, hidden current grants, current

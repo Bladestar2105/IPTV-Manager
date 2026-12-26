@@ -3,14 +3,9 @@
 
   // ─── Credentials ───
   const urlParams = new URLSearchParams(window.location.search);
-  const token = urlParams.get('token');
   const username = urlParams.get('username');
   const password = urlParams.get('password');
-
-  if (!token && (!username || !password)) {
-    document.body.innerHTML = '<div class="alert alert-danger m-4">' + t('missingCredentials') + '</div>';
-    throw new Error('Missing credentials');
-  }
+  const token = urlParams.get('token') || (username && password ? null : 'device');
 
   // ─── State ───
   let currentType = 'live';
@@ -34,6 +29,8 @@
   let hls = null;
   let flvPlayer = null;
   let dashPlayer = null;
+  let conversion = null;
+  let pendingStop = null;
   let isRetrying = false;
   let autoRetryBlocked = false;
   let retryCount = 0;
@@ -75,7 +72,7 @@
   const searchInput = document.getElementById('search-input');
   const searchInputClear = document.getElementById('search-input-clear');
   const sidebarEl = document.getElementById('channel-sidebar');
-  const sidebarOverlay = document.getElementById('sidebar-overlay');
+  const guideToggle = document.getElementById('guide-toggle');
   const epgGridEl = document.getElementById('epg-grid');
   const epgRowsEl = document.getElementById('epg-rows');
   const timeHeaderEl = document.getElementById('time-header');
@@ -86,6 +83,12 @@
   const nowPlayingChannel = document.getElementById('now-playing-channel');
   const nowPlayingProgram = document.getElementById('now-playing-program');
   const playerStatus = document.getElementById('player-status');
+  const compatibilityMode = document.getElementById('compatibility-mode');
+  const compatibilityProfile = document.getElementById('compatibility-profile');
+  const compatibilityInfo = document.getElementById('compatibility-info');
+  const playButton = document.getElementById('playback-play');
+  const stopButton = document.getElementById('playback-stop');
+  const retryButton = document.getElementById('playback-retry');
   const audioTrackSelect = document.getElementById('audio-track-select');
   const subtitleTrackSelect = document.getElementById('subtitle-track-select');
   const mpdInfoPanel = document.getElementById('mpd-info-panel');
@@ -122,6 +125,7 @@
     document.title = t('playerTitle');
   }
   translatePage();
+  document.documentElement.lang = currentLang;
 
   // ─── Auth Helper ───
   function getAuthParams() {
@@ -155,7 +159,7 @@ function escapeHtml(unsafe) {
 
   // ─── Cast Integration ───
   window['__onGCastApiAvailable'] = function(isAvailable) {
-    if (isAvailable) {
+    if (isAvailable && token !== 'device') {
       cast.framework.CastContext.getInstance().setOptions({
         receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
         autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED
@@ -420,7 +424,7 @@ function escapeHtml(unsafe) {
   }
 
   function updateHlsTrackControls() {
-    if (!hls) return;
+    if (!hls || conversion) return;
     var audioTracks = hls.audioTracks || [];
     var audioIndex = typeof hls.audioTrack === 'number' ? hls.audioTrack : 0;
     setTrackOptions(audioTrackSelect, audioTracks, audioIndex, false, 'audioTrack');
@@ -597,7 +601,14 @@ function escapeHtml(unsafe) {
       var url = '/api/player/channels.json?' + getAuthParams() + '&type=' + encodeURIComponent(type);
       if (type === 'series') url += '&series=summary';
       var request = fetch(url).then(async function(res) {
+        if (token === 'device' && res.status === 401) window.location.replace('/player-login.html');
         if (!res.ok) throw new Error(t('channelsFetchError') + ': ' + res.status);
+        if (res.headers?.get('X-Player-Compatibility') === 'off') {
+          compatibilityMode.hidden = true;
+          compatibilityProfile.hidden = true;
+          compatibilityMode.value = 'off';
+          document.querySelector('label[for="compatibility-mode"]').hidden = true;
+        }
         var channels = await res.json();
         allChannels = allChannels.filter(function(ch) { return ch.type !== type; }).concat(channels);
         loadedCatalogTypes.add(type);
@@ -1091,7 +1102,6 @@ function escapeHtml(unsafe) {
           document.querySelectorAll('.channel-row').forEach(function(el) { el.classList.remove('active'); });
           row.classList.add('active');
           playStream(channel);
-          if (isMobile) closeSidebar();
         };
       })(ch, rowDiv));
 
@@ -1286,6 +1296,206 @@ function escapeHtml(unsafe) {
   saveAutoTranscodeStreams();
   transcodeSwitch.checked = manualTranscodeEnabled;
 
+  function stopPlayback() {
+    destroyAllPlayers();
+    activeStream = null;
+    stopButton.disabled = true;
+    retryButton.hidden = true;
+    nowPlayingChannel.textContent = nowPlayingProgram.textContent = '';
+    document.querySelectorAll('.channel-row.active').forEach(row => row.classList.remove('active'));
+    transcodeSwitch.disabled = false;
+    transcodeSwitch.checked = manualTranscodeEnabled;
+    hideMpdInfo();
+    setPlayerStatus('');
+  }
+
+  async function playMedia(player = video) {
+    const generation = playbackGeneration;
+    playButton.hidden = true;
+    try { await player.play(); }
+    catch (error) {
+      if (generation !== playbackGeneration || video.error || conversion?.playing) return;
+      if (error?.name === 'NotSupportedError') {
+        if (conversion) conversionError('compatibilityFailed');
+      } else if (video.paused) {
+        playButton.hidden = false;
+      }
+    }
+  }
+
+  playButton.onclick = () => playMedia();
+  video.addEventListener('playing', () => { if (!video.paused) playButton.hidden = true; });
+  stopButton.onclick = stopPlayback;
+  retryButton.onclick = function() { if (activeStream) playStream(activeStream); };
+  window.addEventListener('pagehide', function() { if (conversion || pendingStop) stopPlayback(); });
+
+  if (token === 'device') {
+    document.getElementById('cast-button').hidden = true;
+    let deviceUserId;
+    async function checkSession() {
+      try {
+        const response = await fetch('/api/player/session', { cache: 'no-store' });
+        if (response.status === 401 || response.status === 403) {
+          stopPlayback();
+          window.location.replace('/player-login.html');
+          return false;
+        }
+        if (!response.ok) return false;
+        const {id} = await response.json();
+        if (!Number.isSafeInteger(id)) return false;
+        if (deviceUserId === undefined) {
+          deviceUserId = id;
+          init();
+        } else if (deviceUserId !== id) {
+          // A login in another tab replaced the cookie. Drop the entire previous catalog.
+          stopPlayback();
+          window.location.reload();
+          return false;
+        }
+        return true;
+      } catch { return false; }
+    }
+    const logout = document.getElementById('player-logout');
+    logout.hidden = false;
+    logout.onclick = async function() {
+      stopPlayback();
+      try {
+        if (!await checkSession()) return showToast(t('playerLogoutFailed'), 'danger');
+        const response = await fetch('/api/player/logout', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+        });
+        if (response.ok || response.status === 401) return window.location.replace('/player-login.html');
+      } catch { /* Keep logout available on network errors. */ }
+      showToast(t('playerLogoutFailed'), 'danger');
+    };
+    checkSession();
+    setInterval(checkSession, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) checkSession(); });
+  }
+
+  compatibilityMode.onchange = function() {
+    compatibilityProfile.hidden = compatibilityMode.value === 'off';
+    if (activeStream && compatibleLiveId(activeStream)) playStream(activeStream);
+  };
+  compatibilityProfile.onchange = function() {
+    if (conversion) startConversion(activeStream);
+  };
+
+  function compatibleLiveId(stream) {
+    if (castSession || stream.type !== 'live' || stream.drm || stream.archiveProgram ||
+        isMpdStream(stream, stream.url) || ['mp3', 'aac'].includes(stream.container_extension)) return 0;
+    const match = getMediaPath(stream.url).match(/^\/live\/[^/]+\/[^/]+\/(\d+)\.(?:ts|m3u8)$/i);
+    return match ? Number(match[1]) : 0;
+  }
+
+  function autoVideo(stream) {
+    return compatibilityMode.value === 'auto' && !autoRetryBlocked && !conversion && compatibleLiveId(stream);
+  }
+
+  function stopConversion(session) {
+    if (!session.request) return;
+    // Aborting a pending start cannot confirm its server slot was freed before the next start.
+    pendingStop = session;
+    session.stopping = session.request.then(({id}) => {
+      if (!id) return;
+      return fetch('/player/compatibility/' + id + '/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', keepalive: true,
+        signal: AbortSignal.timeout?.(5000)
+      });
+    }).catch(() => {}).finally(() => { if (pendingStop === session) pendingStop = null; });
+  }
+
+  function conversionError(key) {
+    destroyAllPlayers();
+    retryButton.hidden = false;
+    setPlayerStatus(t('error'), 'danger');
+    showToast(t(key), 'danger', 8000);
+  }
+
+  async function startConversion(stream) {
+    destroyAllPlayers(true);
+    retryButton.hidden = true;
+    transcodeSwitch.disabled = true;
+    transcodeSwitch.checked = false;
+    const native = hasNativeHLS && (isIOS || isSafari || !window.Hls?.isSupported());
+    if (!native && (!window.Hls?.isSupported() ||
+        !MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d4028,mp4a.40.2"'))) {
+      return conversionError('compatibilityUnavailable');
+    }
+
+    setPlayerStatus(t('compatibilityStarting'), 'primary');
+    const session = { controller: new AbortController() };
+    conversion = session;
+    let requestTimeout;
+    try {
+      if (pendingStop) await pendingStop.stopping;
+      if (conversion !== session) return;
+      requestTimeout = setTimeout(() => session.controller.abort(), 30000);
+      session.request = fetch('/api/player/compatibility', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        signal: session.controller.signal,
+        body: JSON.stringify({
+          channelId: compatibleLiveId(stream), profile: compatibilityProfile.value,
+          audioTrack: stream.compatibilityAudio, ...(token ? { token } : { username, password })
+        })
+      }).then(response => response.ok ? response.json() : {status: response.status});
+      const result = await session.request;
+      if (conversion !== session) return;
+      if (result.status) {
+        const status = result.status;
+        if ([401, 403, 404].includes(status)) return conversionError('compatibilityDenied');
+        if ([400, 409, 415].includes(status)) return conversionError('compatibilityUnsupported');
+        if (status === 429) return conversionError('compatibilityBusy');
+        return conversionError(status === 502 || status === 504 ? 'playbackNetworkError' : 'compatibilityFailed');
+      }
+      if (native) initNativePlayer(result.manifest, 'live', true);
+      else initHlsPlayer(result.manifest, 'live', true);
+      if (result.audioTracks?.length > 1) {
+        serverTrackControlsActive = true;
+        setTrackOptions(audioTrackSelect, result.audioTracks, stream.compatibilityAudio || 0, false, 'audioTrack');
+        audioTrackSelect.onchange = function() {
+          if (conversion !== session) return;
+          stream.compatibilityAudio = Number(audioTrackSelect.value);
+          startConversion(stream);
+        };
+      }
+      session.timeout = setTimeout(function() {
+        if (conversion === session && !session.playing) conversionError('compatibilityTimeout');
+      }, 20000);
+      video.ontimeupdate = function update() {
+        if (conversion !== session || !video.videoWidth || video.paused || !video.played.length) return;
+        if (!session.playing) {
+          const range = video.played.length - 1;
+          if (video.played.end(range) - video.played.start(range) < 0.1) return;
+          // A loaded track and advancing audio clock alone do not prove video playback.
+          if (video.requestVideoFrameCallback && !session.presented) {
+            if (session.frameId == null) session.frameId = video.requestVideoFrameCallback(function() {
+              session.presented = true;
+              update();
+            });
+            return;
+          }
+          if (!session.presented) {
+            const quality = video.getVideoPlaybackQuality?.();
+            if (!(quality?.totalVideoFrames > quality?.droppedVideoFrames)) return;
+          }
+          clearTimeout(session.timeout);
+          session.playing = true;
+          setPlayerStatus('HLS · H.264 + AAC', 'success');
+        }
+        const edge = video.seekable.length ? video.seekable.end(video.seekable.length - 1) : NaN;
+        const delay = Math.round(Math.max(0, edge - video.currentTime));
+        compatibilityInfo.textContent = video.videoWidth + ' × ' + video.videoHeight +
+          (Number.isFinite(delay) ? ' · ' + t('compatibilityDelay', { seconds: delay }) : '');
+      };
+    } catch {
+      if (conversion === session) conversionError('compatibilityFailed');
+    } finally {
+      clearTimeout(requestTimeout);
+    }
+  }
+
   transcodeSwitch.addEventListener('change', function() {
     manualTranscodeEnabled = transcodeSwitch.checked;
     try { localStorage.setItem(MANUAL_TRANSCODE_KEY, manualTranscodeEnabled); } catch { /* session only */ }
@@ -1447,8 +1657,20 @@ function escapeHtml(unsafe) {
   }
 
   function playStream(stream, skipAutomatic) {
-    autoRetryBlocked = !!skipAutomatic;
     activeStream = stream;
+    if (conversion || pendingStop) {
+      destroyAllPlayers(true);
+      if (pendingStop) {
+        const generation = playbackGeneration;
+        pendingStop.stopping.then(function() {
+          if (generation === playbackGeneration) playStream(stream, skipAutomatic);
+        });
+        return;
+      }
+    }
+    stopButton.disabled = false;
+    retryButton.hidden = true;
+    autoRetryBlocked = !!skipAutomatic;
     retryCount = 0;
     isRetrying = false;
 
@@ -1460,6 +1682,7 @@ function escapeHtml(unsafe) {
     hideMpdInfo();
 
     if (castSession) {
+      stopButton.disabled = true;
       loadRemoteMedia(stream);
       return;
     }
@@ -1480,6 +1703,10 @@ function escapeHtml(unsafe) {
     }
 
     // ─── Playback Strategy ───
+    if (compatibilityMode.value === 'force' && compatibleLiveId(stream)) {
+      startConversion(stream);
+      return;
+    }
     if (isMpdStream(stream, url)) {
       initDashPlayer(url);
     } else if (stream.selected_audio_track !== undefined) {
@@ -1492,6 +1719,10 @@ function escapeHtml(unsafe) {
         var hlsUrl2 = url.replace(/\.ts($|[?#])/i, '.m3u8$1');
         initNativePlayer(hlsUrl2, streamType);
       } else if (typeof mpegts !== 'undefined' && mpegts.isSupported()) {
+        if (autoVideo(stream)) {
+          const hevc = MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
+          url = withQueryParam(url, 'browser_video', hevc ? 'hevc' : 'avc');
+        }
         initMpegtsPlayer(url, streamType);
       } else if (hasNativeHLS) {
         var hlsUrl4 = url.replace(/\.ts($|[?#])/i, '.m3u8$1');
@@ -1509,8 +1740,17 @@ function escapeHtml(unsafe) {
   }
 
   // ─── Destroy All Players ───
-  function destroyAllPlayers() {
+  function destroyAllPlayers(replacing = false) {
     playbackGeneration++;
+    playButton.hidden = true;
+    if (conversion) {
+      clearTimeout(conversion.timeout);
+      if (conversion.frameId != null) video.cancelVideoFrameCallback?.(conversion.frameId);
+      stopConversion(conversion);
+      conversion = null;
+      compatibilityInfo.textContent = '';
+    }
+    if (!replacing) pendingStop?.controller.abort();
     video.ontimeupdate = null;
     video.onerror = null;
     bindNativeTrackEvents(null);
@@ -1538,10 +1778,10 @@ function escapeHtml(unsafe) {
   }
 
   // ─── HLS.js Player ───
-  function initHlsPlayer(url, type) {
-    destroyAllPlayers();
+  function initHlsPlayer(url, type, converted) {
+    if (!converted) destroyAllPlayers();
     var generation = playbackGeneration;
-    setPlayerStatus('HLS', 'primary');
+    if (!converted) setPlayerStatus('HLS', 'primary');
 
     hls = new Hls({
       enableWorker: true,
@@ -1563,7 +1803,7 @@ function escapeHtml(unsafe) {
       if (generation !== playbackGeneration) return;
       console.log('HLS manifest parsed');
       updateHlsTrackControls();
-      video.play().catch(function(e) { console.log('Autoplay blocked:', e.message); });
+      playMedia();
     });
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateHlsTrackControls);
     hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, updateHlsTrackControls);
@@ -1575,6 +1815,10 @@ function escapeHtml(unsafe) {
       console.warn('HLS error:', data.type, data.details, data.fatal);
 
       if (data.fatal) {
+        if (converted) {
+          conversionError(data.type === Hls.ErrorTypes.NETWORK_ERROR ? 'playbackNetworkError' : 'compatibilityFailed');
+          return;
+        }
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
             if (activeStream.archiveProgram && data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) {
@@ -1599,6 +1843,8 @@ function escapeHtml(unsafe) {
               retryCount++;
               console.log('HLS media error, attempting recovery');
               hls.recoverMediaError();
+            } else if (autoVideo(activeStream) && video.error?.code === MediaError.MEDIA_ERR_DECODE) {
+              startConversion(activeStream);
             } else if (!transcodeSwitch.checked && !isRetrying) {
               enableTranscodeAndRetry(type);
             } else {
@@ -1659,10 +1905,15 @@ function escapeHtml(unsafe) {
       });
     }
 
-    flvPlayer.on(mpegts.Events.ERROR, function(errorType, errorDetail) {
+    flvPlayer.on(mpegts.Events.ERROR, function(errorType, errorDetail, info) {
       if (generation !== playbackGeneration || errorHandled) return;
       console.warn('mpegts error:', errorType, errorDetail);
       errorHandled = true;
+      if (autoVideo(activeStream)) {
+        if (info?.code === 415 || errorDetail === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED ||
+            video.error?.code === MediaError.MEDIA_ERR_DECODE) return startConversion(activeStream);
+        return handlePlaybackFailure(type, errorType === mpegts.ErrorTypes.NETWORK_ERROR);
+      }
       if (errorType === mpegts.ErrorTypes.MEDIA_ERROR && !transcodeSwitch.checked) {
         enableTranscodeAndRetry(type);
       } else {
@@ -1671,9 +1922,14 @@ function escapeHtml(unsafe) {
     });
 
     flvPlayer.attachMediaElement(video);
+    if (autoVideo(activeStream)) video.onerror = function() {
+      if (generation !== playbackGeneration || errorHandled || video.error?.code !== MediaError.MEDIA_ERR_DECODE) return;
+      errorHandled = true;
+      startConversion(activeStream);
+    };
     flvPlayer.load();
     if (generation !== playbackGeneration) return;
-    flvPlayer.play().catch(function(e) { console.log('Autoplay blocked:', e.message); });
+    playMedia(flvPlayer);
   }
 
   // ─── DASH Player ───
@@ -1763,20 +2019,29 @@ function escapeHtml(unsafe) {
   }
 
   // ─── Native Player ───
-  function initNativePlayer(url, type) {
-    destroyAllPlayers();
-    setPlayerStatus(hasNativeHLS ? t('nativeHlsPlayback') : t('nativePlayback'), 'success');
+  function initNativePlayer(url, type, converted) {
+    if (!converted) {
+      destroyAllPlayers();
+      setPlayerStatus(hasNativeHLS ? t('nativeHlsPlayback') : t('nativePlayback'), 'success');
+    }
+    const generation = playbackGeneration;
 
     video.src = url;
     video.onloadedmetadata = updateNativeTrackControls;
     bindNativeTrackEvents(updateNativeTrackControls);
     video.load();
-    video.play().catch(function(e) { console.log('Autoplay blocked:', e.message); });
+    playMedia();
 
     video.onerror = function() {
+      if (generation !== playbackGeneration) return;
       var err = video.error;
       if (!err || err.code === MediaError.MEDIA_ERR_ABORTED) return;
       console.error('Native playback error:', err.code);
+      if (converted) return conversionError('compatibilityFailed');
+      if (autoVideo(activeStream)) {
+        if (err.code === MediaError.MEDIA_ERR_DECODE) return startConversion(activeStream);
+        return handlePlaybackFailure(type, true);
+      }
       if (err.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || err.code === MediaError.MEDIA_ERR_DECODE) {
         if (!transcodeSwitch.checked && !isRetrying) {
           enableTranscodeAndRetry(type);
@@ -1845,13 +2110,15 @@ function escapeHtml(unsafe) {
 
   // ─── Final Failure Handler ───
   function handlePlaybackFailure(type, network) {
-    if (transcodeSwitch.checked && !manualTranscodeEnabled && !autoRetryBlocked && activeStream.selected_audio_track === undefined) {
+    if (transcodeSwitch.checked && !manualTranscodeEnabled && !autoRetryBlocked && activeStream.selected_audio_track === undefined &&
+        !(network && autoVideo(activeStream))) {
       forgetAutoTranscode(activeStream);
       showToast(t('audioFixFailed'), 'warning', 6000);
       playStream(activeStream, true);
       return;
     }
     video.ontimeupdate = null;
+    retryButton.hidden = false;
     showToast(t(network ? 'playbackNetworkError' : 'playbackErrorCodec'), 'danger', 6000);
     setPlayerStatus(t('error'), 'danger');
   }
@@ -1962,27 +2229,21 @@ function escapeHtml(unsafe) {
     else renderList();
   }, 400));
 
-  // Sidebar toggle (mobile)
-  var sidebarToggle = document.getElementById('sidebar-toggle');
-  if (sidebarToggle) {
-    sidebarToggle.addEventListener('click', function() {
-      sidebarEl.classList.toggle('open');
-      sidebarOverlay.classList.toggle('active');
-      var isOpen = sidebarEl.classList.contains('open');
-      sidebarToggle.setAttribute('aria-expanded', isOpen);
-    });
-  }
-  if (sidebarOverlay) {
-    sidebarOverlay.addEventListener('click', closeSidebar);
-  }
-
-  function closeSidebar() {
-    sidebarEl.classList.remove('open');
-    sidebarOverlay.classList.remove('active');
-    if (sidebarToggle) {
-      sidebarToggle.setAttribute('aria-expanded', 'false');
+  function showGuide(open) {
+    document.body.classList.toggle('guide-open', open);
+    guideToggle.setAttribute('aria-expanded', String(open));
+    guideToggle.textContent = t(open ? 'playerChannels' : 'playerGuide');
+    if (open) {
+      updateCurrentTimeLine();
+      epgGridEl.scrollTop = sidebarEl.scrollTop;
+      epgGridEl.scrollLeft = Math.max(0, currentTimeIndicator.offsetLeft - epgGridEl.clientWidth / 3);
     }
   }
+  guideToggle.onclick = () => showGuide(!document.body.classList.contains('guide-open'));
+  document.getElementById('player-tabs').addEventListener('click', function() {
+    guideToggle.hidden = currentType !== 'live';
+    if (guideToggle.hidden) showGuide(false);
+  });
 
   // Debounce utility
   function debounce(func, wait) {
@@ -1995,6 +2256,6 @@ function escapeHtml(unsafe) {
   }
 
   // ─── Start ───
-  init();
+  if (token !== 'device') init();
 
 })();

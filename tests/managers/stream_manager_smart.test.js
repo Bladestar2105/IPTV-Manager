@@ -24,7 +24,7 @@ describe('StreamManager Smart Limits', () => {
       const count = await streamManager.getProviderConnectionCount(123);
 
       expect(mockDb.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('SELECT DISTINCT channel_name, ip, user_id')
+        expect.stringContaining('SELECT DISTINCT channel_name, ip, user_id, playback_context')
       );
       expect(mockStmt.get).toHaveBeenCalledWith(123);
       expect(count).toBe(5);
@@ -36,9 +36,9 @@ describe('StreamManager Smart Limits', () => {
       const isActive = await streamManager.isSessionActive(1, '1.1.1.1', 'Channel A', 100);
 
       expect(mockDb.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('SELECT 1 FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? LIMIT 1')
+        expect.stringContaining('SELECT 1 FROM current_streams WHERE user_id = ? AND ip = ? AND channel_name = ? AND provider_id = ? AND playback_context = ? LIMIT 1')
       );
-      expect(mockStmt.get).toHaveBeenCalledWith(1, '1.1.1.1', 'Channel A', 100);
+      expect(mockStmt.get).toHaveBeenCalledWith(1, '1.1.1.1', 'Channel A', 100, '');
       expect(isActive).toBe(true);
     });
   });

@@ -19,10 +19,10 @@ async function userConnections(userId,limit) {
       rows=Object.values(await streamManager.redis.hGetAll('iptv:streams')).map(value=>JSON.parse(value)).filter(row=>Number(row.user_id)===userId);
     } else if(streamManager.db) {
       backend='sqlite';
-      rows=streamManager.db.prepare('SELECT id,user_id,channel_name,ip,provider_id,start_time,last_activity,worker_pid FROM current_streams WHERE user_id=?').all(userId);
+      rows=streamManager.db.prepare('SELECT id,user_id,channel_name,ip,provider_id,playback_context,start_time,last_activity,worker_pid FROM current_streams WHERE user_id=?').all(userId);
     } else return {code:'local_user_connections',certainty:'unknown',reason:'session_store_unavailable'};
     const active=rows.filter(row=>!streamManager.isStale(row,observedAt));
-    const count=new Set(active.map(row=>JSON.stringify([row.channel_name,row.ip,row.provider_id]))).size;
+    const count=new Set(active.map(row=>JSON.stringify([row.channel_name,row.ip,row.provider_id,row.playback_context||'']))).size;
     return {code:'local_user_connections',certainty:'proven',value:{scope:'recorded_user_sessions',backend,
       active_sessions:count,configured_limit:limit,limit_reached:limit>0&&count>=limit,
       stale_records_ignored:rows.length-active.length,observed_at:observedAt}};

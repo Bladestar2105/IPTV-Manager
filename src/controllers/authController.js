@@ -10,6 +10,7 @@ import { decrypt, encrypt } from '../utils/crypto.js';
 import { getSetting } from '../utils/helpers.js';
 import { expiryEpoch } from '../utils/stalker.js';
 import { JWT_EXPIRES_IN, BCRYPT_ROUNDS } from '../config/constants.js';
+import { loginDevice } from './playerDeviceController.js';
 
 // Allow one 30-second TOTP step of clock drift, matching the previous otplib window=1 behavior.
 const OTP_EPOCH_TOLERANCE_SECONDS = 30;
@@ -30,7 +31,10 @@ const verifyTotpToken = ({ token, secret }) => {
     }
 };
 
-export const login = async (req, res) => {
+export const login = (req, res) => signIn(req, res, false);
+export const loginPlayer = (req, res) => signIn(req, res, true);
+
+async function signIn(req, res, playerOnly) {
   const ip = req.ip;
   const now = Math.floor(Date.now() / 1000);
 
@@ -105,6 +109,7 @@ export const login = async (req, res) => {
       }
 
       if (isValid) {
+        if (playerOnly) return loginDevice(req, res, user);
         // Convert to boolean for consistency
         user.is_admin = !!user.is_admin;
 
@@ -166,7 +171,7 @@ export const login = async (req, res) => {
     console.error('Login error:', e);
     res.status(500).json({error: 'server_error'});
   }
-};
+}
 
 export const verifyToken = (req, res) => {
   res.json({

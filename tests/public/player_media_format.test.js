@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
@@ -12,6 +12,7 @@ function player() {
     URL, window: { location: { href: 'http://manager.test/player.html' } }, token: null, castSession: null,
     autoRetryBlocked: false, manualTranscodeEnabled: false, activeStream: null, retryCount: 0, isRetrying: false, video: { dataset: {} },
     nowPlayingChannel: {}, nowPlayingProgram: {}, transcodeSwitch: {},
+    compatibilityMode: {value: 'off'}, conversion: null, pendingStop: null, stopButton: {}, retryButton: {}, playButton: {hidden: true},
     document: { getElementById: () => ({ classList: { add() {}, remove() {} } }) },
     updateNowPlayingInfo() {}, hideMpdInfo() {}, setTimeout() {}, destroyAllPlayers() {}, setPlayerStatus() {}, t: key => key,
     watchAudioPlayback() {}, shouldTranscodeStream: () => false, isIOS: false, hasNativeHLS: true, mpegts: { isSupported: () => true }, Hls: { isSupported: () => true },
@@ -24,9 +25,29 @@ function player() {
     } } }
   });
   const names = ['getMediaPath', 'getMediaExtension', 'isMpdStream', 'getPlaybackUrl', 'playStream', 'loadRemoteMedia', 'withQueryParam', 'buildTranscodeUrl', 'buildMpegtsTranscodeUrl'];
-  load(context, names);
+  load(context, [...names, 'compatibleLiveId', 'autoVideo']);
   return { context, strategies };
 }
+
+test('video conversion is opt-in and limited to clear live TV', () => {
+  const {context: c, strategies} = player();
+  const channel = {type: 'live', url: '/live/token/auth/42.ts?token=device'};
+  c.startConversion = vi.fn();
+  c.playStream(channel);
+  expect(strategies[0]).toEqual(['mpegts', channel.url]);
+  c.compatibilityMode.value = 'auto';
+  c.MediaSource = {isTypeSupported: () => false};
+  c.playStream(channel);
+  expect(strategies[1]).toEqual(['mpegts', channel.url + '&browser_video=avc']);
+  c.compatibilityMode.value = 'force';
+  for (const change of [{type: 'movie'}, {type: 'series'}, {archiveProgram: {}}, {drm: {}},
+    {container_extension: 'mpd'}, {container_extension: 'aac'}, {url: '/timeshift/token/auth/30/date/42.ts'}]) {
+    expect(c.compatibleLiveId({...channel, ...change})).toBe(0);
+  }
+  c.playStream(channel);
+  expect(c.startConversion).toHaveBeenCalledExactlyOnceWith(channel);
+  expect(strategies).toHaveLength(2);
+});
 
 function playback() {
   const { context, strategies } = player();
@@ -40,6 +61,175 @@ function playback() {
   load(context, ['destroyAllPlayers', 'enableTranscodeAndRetry', 'bindNativeTrackEvents']);
   return { context, strategies, retry: () => timers[0]() };
 }
+
+function conversionPlayback() {
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  const {context: c} = playback();
+  let id = 0;
+  Object.assign(c, {
+    AbortController, AbortSignal, setTimeout, clearTimeout, isSafari: true, token: 'device',
+    compatibilityProfile: {value: '720p'}, compatibilityInfo: {}, audioTrackSelect: {},
+    activeStream: {type: 'live', url: '/live/token/auth/42.ts'}, setPlayerStatus: vi.fn(),
+    setTrackOptions() {}, updateNativeTrackControls() {}, serverTrackControlsActive: false,
+    fetch: vi.fn(async () => ({
+      ok: true, json: async () => ({id: ++id, manifest: '/index.m3u8', audioTracks: [{}, {}]})
+    }))
+  });
+  Object.assign(c.video, {
+    paused: true, videoWidth: 1280, videoHeight: 720, currentTime: 0, seekable: {length: 0},
+    played: {length: 1, start: () => 0, end: () => c.video.currentTime},
+    play: vi.fn().mockResolvedValue(), requestVideoFrameCallback: vi.fn(() => 1), cancelVideoFrameCallback: vi.fn()
+  });
+  load(c, ['playMedia', 'initNativePlayer', 'stopConversion', 'conversionError', 'startConversion']);
+  return c;
+}
+
+test.each(['direct', 'converted'])('blocked %s autoplay offers Play without starting another stream', async mode => {
+  const c = conversionPlayback();
+  c.video.play.mockRejectedValueOnce(new DOMException('Blocked', 'NotAllowedError'));
+  if (mode === 'converted') await c.startConversion(c.activeStream);
+  else c.initNativePlayer('/live.m3u8', 'live');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(c.playButton.hidden).toBe(false);
+  expect(c.fetch).toHaveBeenCalledTimes(mode === 'converted' ? 1 : 0);
+  expect(c.video.play).toHaveBeenCalledOnce();
+});
+
+test.each(['paused', 'no frame', 'no progress'])('a %s startup releases the conversion even with a loaded manifest', async state => {
+  const c = conversionPlayback();
+  await c.startConversion(c.activeStream);
+  c.video.paused = state === 'paused';
+  c.video.currentTime = state === 'no progress' ? 0 : 1;
+  c.video.ontimeupdate();
+  if (state !== 'no frame') c.video.requestVideoFrameCallback.mock.calls[0]?.[0]();
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(c.fetch.mock.calls.map(([url]) => url)).toEqual(['/api/player/compatibility', '/player/compatibility/1/stop']);
+  expect(c.retryButton.hidden).toBe(false);
+  expect(c.conversion).toBeNull();
+  await c.startConversion(c.activeStream);
+  expect(c.video.play).toHaveBeenCalledTimes(2);
+});
+
+test('a late first frame and advancing playback allow intentional pause and resume', async () => {
+  const c = conversionPlayback();
+  await c.startConversion(c.activeStream);
+  await vi.advanceTimersByTimeAsync(19000);
+  c.video.paused = false;
+  c.video.currentTime = 0.3;
+  c.video.ontimeupdate();
+  expect(c.compatibilityInfo.textContent).toBeFalsy();
+  c.video.requestVideoFrameCallback.mock.calls[0][0]();
+  c.video.ontimeupdate();
+  expect(c.compatibilityInfo.textContent).toContain('1280 × 720');
+  c.video.paused = true;
+  await vi.advanceTimersByTimeAsync(25000);
+  c.video.paused = false;
+  c.video.currentTime = 2;
+  c.video.ontimeupdate();
+  expect(c.conversion).not.toBeNull();
+  expect(c.fetch).toHaveBeenCalledOnce();
+});
+
+test('a browser without frame callbacks must report video frames that were not dropped', async () => {
+  const c = conversionPlayback();
+  delete c.video.requestVideoFrameCallback;
+  const quality = {totalVideoFrames: 3, droppedVideoFrames: 3};
+  c.video.getVideoPlaybackQuality = () => quality;
+  await c.startConversion(c.activeStream);
+  c.video.paused = false;
+  c.video.currentTime = 1;
+  c.video.ontimeupdate();
+  expect(c.compatibilityInfo.textContent).toBeFalsy();
+  quality.totalVideoFrames++;
+  c.video.currentTime = 2;
+  c.video.ontimeupdate();
+  expect(c.compatibilityInfo.textContent).toContain('1280 × 720');
+});
+
+test('a replaced conversion ignores a late autoplay rejection, stale track selection and frame', async () => {
+  const c = conversionPlayback();
+  const first = Promise.withResolvers();
+  c.video.play.mockReturnValueOnce(first.promise);
+  await c.startConversion(c.activeStream);
+  c.video.paused = false;
+  c.video.currentTime = 1;
+  c.video.ontimeupdate();
+  const staleTrack = c.audioTrackSelect.onchange;
+  const staleFrame = c.video.requestVideoFrameCallback.mock.calls[0]?.[0];
+  const replaced = c.startConversion(c.activeStream);
+  c.compatibilityProfile.value = 'original';
+  await c.startConversion(c.activeStream);
+  await replaced;
+  c.video.paused = true;
+  first.reject(new DOMException('Blocked', 'NotAllowedError'));
+  staleTrack();
+  staleFrame?.();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(c.playButton.hidden).toBe(true);
+  expect(c.video.play).toHaveBeenCalledTimes(2);
+  expect(c.fetch).toHaveBeenCalledTimes(3);
+  expect(c.compatibilityInfo.textContent).toBeFalsy();
+});
+
+test('rapid profile changes release an in-flight start before requesting only the latest replacement', async () => {
+  const c = conversionPlayback();
+  const start = Promise.withResolvers();
+  const stop = Promise.withResolvers();
+  c.fetch.mockReturnValueOnce(start.promise).mockReturnValueOnce(stop.promise);
+  const first = c.startConversion(c.activeStream);
+  const intermediate = c.startConversion(c.activeStream);
+  c.compatibilityProfile.value = 'original';
+  const latest = c.startConversion(c.activeStream);
+  expect(c.fetch).toHaveBeenCalledOnce();
+  start.resolve({ok: true, json: async () => ({id: 'stale'})});
+  await vi.advanceTimersByTimeAsync(1);
+  expect(c.fetch.mock.calls.map(([url]) => url)).toEqual(['/api/player/compatibility', '/player/compatibility/stale/stop']);
+  stop.resolve({ok: true});
+  await Promise.all([first, intermediate, latest]);
+  expect(c.fetch).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(c.fetch.mock.calls[2][1].body).profile).toBe('original');
+  expect(c.video.play).toHaveBeenCalledOnce();
+});
+
+test.each(['stop', 'timeout'])('%s cancels an unresponsive conversion start', async reason => {
+  const c = conversionPlayback();
+  c.fetch.mockImplementationOnce((_, {signal}) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason));
+  }));
+  const first = c.startConversion(c.activeStream);
+  if (reason === 'stop') {
+    const queued = c.startConversion(c.activeStream);
+    c.destroyAllPlayers();
+    await queued;
+  } else {
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(c.retryButton.hidden).toBe(false);
+  }
+  await first;
+  expect(c.conversion).toBeNull();
+  expect(c.fetch).toHaveBeenCalledOnce();
+  expect(c.video.play).not.toHaveBeenCalled();
+});
+
+test.each(['off', 'force'])('keeps the latest channel when switching during startup in %s mode', async mode => {
+  const c = conversionPlayback();
+  const play = vi.fn();
+  c.initMpegtsPlayer = play;
+  c.compatibilityMode.value = mode;
+  const first = c.startConversion(c.activeStream);
+  c.playStream({type: 'live', url: '/live/token/auth/43.ts'});
+  c.playStream({type: 'live', url: '/live/token/auth/44.ts'});
+  if (mode === 'force') {
+    vm.runInContext(source.match(/compatibilityMode\.onchange = function\(\) \{[\s\S]*?\n  \};/)[0], c);
+    c.compatibilityMode.value = 'off';
+    c.compatibilityMode.onchange();
+  }
+  await first;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(c.fetch.mock.calls.map(([url]) => url)).toEqual(['/api/player/compatibility', '/player/compatibility/1/stop']);
+  expect(play).toHaveBeenCalledExactlyOnceWith('/live/token/auth/44.ts?token=device', 'live');
+});
 
 test('switching playback cancels an earlier codec retry even when replaying the same item', () => {
   const { context, strategies, retry } = playback();

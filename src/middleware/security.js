@@ -1,5 +1,5 @@
 import cluster from 'node:cluster';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { ClusterMemoryStorePrimary, ClusterMemoryStoreWorker } from '@express-rate-limit/cluster-memory-store';
 import helmet from 'helmet';
 import db from '../database/db.js';

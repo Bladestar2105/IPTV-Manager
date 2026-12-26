@@ -77,11 +77,13 @@ export const getStatistics = async (req, res) => {
             }
           }
       }
-      return {
+      const stream = {
         ...s,
         logo: logo,
         duration: Math.floor((Date.now() - s.start_time) / 1000)
       };
+      delete stream.playback_context;
+      return stream;
     });
 
     const [cpuLoad, cpuInfo, memInfo, fsSize, netStats] = await Promise.all([

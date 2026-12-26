@@ -20,7 +20,8 @@ describe('StreamManager (SQLite)', () => {
             last_activity INTEGER,
             ip TEXT,
             worker_pid INTEGER,
-            provider_id INTEGER
+            provider_id INTEGER,
+            playback_context TEXT NOT NULL DEFAULT ''
           );
           CREATE INDEX IF NOT EXISTS idx_cs_user_ip ON current_streams(user_id, ip);
         `);

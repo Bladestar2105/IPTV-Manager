@@ -19,17 +19,27 @@
     <div id="now-playing-channel"></div>
     <div id="now-playing-program"></div>
   </div>
-  <div id="player-status"></div>
+  <div id="player-status" role="status"></div>
+  <div id="player-idle" data-i18n="playerChooseMedia">Choose a channel, movie or series</div>
+  <button type="button" class="btn btn-primary btn-lg" id="playback-play" data-i18n="playerPlay" hidden>Play</button>
+  <div id="compatibility-info"></div>
   <div id="mpd-info-panel" class="mpd-info-panel d-none" aria-live="polite">
     <button id="mpd-info-toggle" class="mpd-info-toggle" type="button" data-i18n-label="mpdInfoToggle" data-i18n-title="mpdInfoToggle" aria-expanded="true">MPD</button>
     <div id="mpd-info-content" class="mpd-info-content"></div>
   </div>
 </div>
 
-<!-- Controls Bar -->
-<div id="controls-bar">
-  <button id="sidebar-toggle" class="btn btn-sm btn-outline-secondary d-md-none p-2-8" data-i18n-label="toggleSidebar" aria-expanded="false" aria-controls="channel-sidebar"><span aria-hidden="true">&#9776;</span></button>
-
+<div id="playback-settings">
+  <label for="compatibility-mode" data-i18n="browserCompatibility">Browser compatibility</label>
+  <select id="compatibility-mode" class="form-select form-select-sm bg-dark text-light border-secondary">
+    <option value="off" data-i18n="compatibilityOff">Off</option>
+    <option value="auto" data-i18n="compatibilityAuto">Auto</option>
+    <option value="force" data-i18n="compatibilityForce">Force compatible</option>
+  </select>
+  <select id="compatibility-profile" class="form-select form-select-sm bg-dark text-light border-secondary" data-i18n-label="compatibilityProfile" hidden>
+    <option value="original" data-i18n="compatibilityOriginal">Original (max. 1080p)</option>
+    <option value="720p" data-i18n="compatibilityMobile">Mobile (720p)</option>
+  </select>
   <div class="form-check form-switch min-w-fit">
     <input class="form-check-input" type="checkbox" id="transcode-switch" data-i18n-title="transcodeAudio">
     <label class="form-check-label text-light" for="transcode-switch" data-i18n="transcodeAudio">Fix Audio (Transcode)</label>
@@ -37,12 +47,20 @@
 
   <select id="audio-track-select" class="form-select form-select-sm bg-dark text-light border-secondary w-140px d-none" data-i18n-label="audioTrack" aria-label="Audio"></select>
   <select id="subtitle-track-select" class="form-select form-select-sm bg-dark text-light border-secondary w-140px d-none" data-i18n-label="subtitleTrack" aria-label="Subtitles"></select>
+  <button type="button" class="btn btn-sm btn-outline-light" id="playback-stop" data-i18n="playerStop" disabled>Stop</button>
+  <button type="button" class="btn btn-sm btn-primary" id="playback-retry" data-i18n="playerRetry" hidden>Retry</button>
+  <button type="button" class="btn btn-sm btn-outline-light ms-auto" id="player-logout" data-i18n="logout" hidden>Logout</button>
+  <google-cast-launcher id="cast-button" class="cast-button-style"></google-cast-launcher>
+</div>
 
+<!-- Controls Bar -->
+<div id="controls-bar">
   <ul class="nav nav-pills flex-shrink-0" id="player-tabs" role="tablist">
     <li class="nav-item" role="presentation"><a class="nav-link active" href="#" data-type="live" data-i18n="liveTV" role="tab" aria-selected="true" aria-controls="timeline-view">Live TV</a></li>
     <li class="nav-item" role="presentation"><a class="nav-link" href="#" data-type="movie" data-i18n="movies" role="tab" aria-selected="false" aria-controls="list-view">Movies</a></li>
     <li class="nav-item" role="presentation"><a class="nav-link" href="#" data-type="series" data-i18n="series" role="tab" aria-selected="false" aria-controls="list-view">Series</a></li>
   </ul>
+  <button id="guide-toggle" class="btn btn-sm btn-outline-primary" type="button" aria-expanded="false" aria-controls="epg-grid" data-i18n="playerGuide">Guide</button>
 
   <select id="category-select" class="form-select form-select-sm bg-dark text-light border-secondary w-160px" aria-label="All Categories" data-i18n-label="allCategories">
     <option value="" data-i18n="allCategories">All Categories</option>
@@ -53,7 +71,7 @@
     <button class="btn btn-outline-secondary d-none border-secondary text-light" type="button" id="search-input-clear" data-i18n-label="clearSearch" data-i18n-title="clearSearch"><span aria-hidden="true">✕</span></button>
   </div>
 
-  <div class="epg-nav-buttons d-flex align-items-center gap-1">
+  <div class="epg-nav-buttons align-items-center gap-1">
     <button id="epg-prev-day" class="btn btn-sm btn-outline-secondary epg-nav-btn" title="Previous Day" data-i18n-title="epgPrevDay" data-i18n-label="epgPrevDay"><span aria-hidden="true">◀◀</span></button>
     <button id="epg-prev" class="btn btn-sm btn-outline-secondary epg-nav-btn" title="Earlier" data-i18n-title="epgEarlier" data-i18n-label="epgEarlier"><span aria-hidden="true">◀</span></button>
     <button id="epg-now" class="btn btn-sm btn-outline-primary epg-nav-btn" title="Now" data-i18n-title="epgNow" data-i18n="epgNow">Now</button>
@@ -61,16 +79,12 @@
     <button id="epg-next-day" class="btn btn-sm btn-outline-secondary epg-nav-btn" title="Next Day" data-i18n-title="epgNextDay" data-i18n-label="epgNextDay"><span aria-hidden="true">▶▶</span></button>
   </div>
 
-  <div class="ms-auto d-flex align-items-center">
-    <google-cast-launcher id="cast-button" class="cast-button-style"></google-cast-launcher>
-    <div id="clock">00:00</div>
-  </div>
+  <div id="clock" class="ms-auto">00:00</div>
 </div>
 
 <!-- Timeline View (Live TV) -->
 <div id="timeline-view">
   <div id="channel-sidebar"></div>
-  <div class="sidebar-overlay" id="sidebar-overlay"></div>
   <div id="epg-grid">
     <div id="time-header"></div>
     <div id="epg-rows"></div>

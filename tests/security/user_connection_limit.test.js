@@ -188,7 +188,7 @@ describe('User Connection Limit', () => {
         await streamController.proxyLive(req, res);
 
         // Verify cleanupUser was called
-        expect(streamManager.cleanupUser).toHaveBeenCalledWith(1, '127.0.0.1');
+        expect(streamManager.cleanupUser).toHaveBeenCalledWith(1, '127.0.0.1', undefined);
 
         // Verify count check passed
         expect(streamManager.reserve).toHaveBeenCalled();
