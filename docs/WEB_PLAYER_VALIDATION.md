@@ -143,6 +143,31 @@ confirmed stops. Switching channels and then changing Force to Off during
 a pending start stopped the old conversion and played the selected channel
 directly once. No vehicle hardware was involved.
 
+## Mobile browsers
+
+On 2026-12-27 the German player ran against a temporary local Manager with
+220 synthetic live channels, 200 initially rendered. The test used the
+browser's own video controls and the simulator's software keyboard.
+The dimensions below are CSS pixels, rounded to the nearest pixel.
+
+| Environment | Portrait player before → after | Landscape player | Landscape guide, visible channel list height |
+| --- | --- | --- | --- |
+| Xcode Simulator, iPhone 16, iOS 27.3, Safari | 393×12 → 393×221 | 456×226 | 115 |
+| Android Emulator, Pixel 8, Android 16 (API 36), Chrome 133 | 412×14 → 412×232 | 586×197 | 103 |
+
+Both browsers showed two complete guide rows and kept the channel list and
+programs aligned during a swipe. Submitting a search dismissed the keyboard.
+Rotating back to portrait restored the player above the list.
+
+Safari played a 960×540 H.264/AAC live playlist with two-second segments
+through the Manager proxy. Its native fullscreen frame count rose from 810
+to 1,035. Dismissing fullscreen paused the video and tapping Play resumed it.
+Chrome played 1536×864 MPEG-TS, advanced from 805 to 973 frames in native
+fullscreen and continued inline. Both browsers also played a forced 720p
+conversion in fullscreen. On iOS the video continued through rotation into
+portrait and back to landscape in fullscreen. Physical AirPlay receivers
+and older iOS versions were not tested.
+
 ## Limits
 
 These results cover a local test pattern and browser-decoded audio. Physical

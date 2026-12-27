@@ -252,6 +252,14 @@ test('switching away from native playback releases its track listeners', () => {
   }
 });
 
+test('switching away from managed HLS restores remote playback for the native player', () => {
+  const { context } = playback();
+  context.hls = { destroy: vi.fn() };
+  context.video.disableRemotePlayback = true;
+  context.destroyAllPlayers();
+  expect(context.video.disableRemotePlayback).toBe(false);
+});
+
 test('an explicit audio track already uses stereo conversion and never triggers a duplicate retry', () => {
   const { context: c } = playback();
   c.activeStream.selected_audio_track = 3;
@@ -310,6 +318,32 @@ const formats = [
   ['/movie/viewer/password/42.MPD?hint=.ts', 'dash', 'application/dash+xml'],
   ['/live/mpd/viewer/Secure.ts.password/42/manifest.mpd?hint=.mp4', 'dash', 'application/dash+xml']
 ];
+
+test.each(['ts', 'm3u8'])('iOS live %s uses HLS.js for rotating segment URLs when supported', extension => {
+  const {context: c, strategies} = player();
+  c.isIOS = true;
+  const stream = {type: 'live', url: '/live/token/auth/42.' + extension + '?token=device'};
+  c.playStream(stream);
+  c.Hls.isSupported = () => false;
+  c.playStream(stream);
+  expect(strategies).toEqual([
+    ['hls', '/live/token/auth/42.m3u8?token=device'],
+    ['native', '/live/token/auth/42.m3u8?token=device']
+  ]);
+});
+
+test('iOS keeps native playback for on-demand HLS, catch-up and protected streams', () => {
+  const {context: c, strategies} = player();
+  c.isIOS = true;
+  c.playStream({type: 'movie', url: '/movie/token/auth/42.m3u8'});
+  c.playStream({type: 'live', url: '/timeshift/token/auth/42.ts', archiveProgram: {}});
+  c.playStream({type: 'live', url: '/live/token/auth/42.ts', drm: {type: 'protected'}});
+  expect(strategies).toEqual([
+    ['native', '/movie/token/auth/42.m3u8'],
+    ['native', '/timeshift/token/auth/42.m3u8'],
+    ['native', '/live/token/auth/42.m3u8']
+  ]);
+});
 
 test.each(formats)('playback chooses the media pathname format for %s', (url, strategy) => {
   const p = player();

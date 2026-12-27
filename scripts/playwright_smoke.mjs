@@ -42,10 +42,10 @@ async function waitForModal(page, id) {
 
 async function login(page, baseUrl, username, password, {reload = true} = {}) {
   if (reload) await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
-  await waitForModal(page, 'login-modal');
+  await page.locator('#login-modal.show').waitFor();
   await page.locator('#login-username').fill(username);
   await page.locator('#login-password').fill(password);
-  await page.locator('#login-btn').click();
+  await page.locator('#login-password').press('Enter');
   await page.locator('#main-content').waitFor({ state: 'visible', timeout: 15000 });
   await page.locator('#login-modal').waitFor({ state: 'hidden', timeout: 15000 });
 }
@@ -64,6 +64,63 @@ async function assertHidden(locator, message) {
   } catch {
     throw new Error(message);
   }
+}
+
+async function checkMobileManager(page, user, providerId) {
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('#language-selector').selectOption('fr');
+  await page.locator('[data-action="action-generate-user"]').click({trial: true, timeout: 3000});
+  await page.locator('#language-selector').selectOption('en');
+  await page.setViewportSize({width: 390, height: 680});
+  // The provider card above the editor grows after the user is selected.
+  await page.route('**/api/providers', async route => {
+    const response = await route.fetch();
+    const providers = await response.json();
+    const provider = providers.find(p => p.id === providerId);
+    const extra = Array.from({length: 5}, (_, i) => ({...provider, id: -i - 1, name: 'Another provider'}));
+    await route.fulfill({response, json: [...providers, ...extra]});
+  }, {times: 1});
+  await user.click();
+  await page.locator('#provider-list li').nth(5).waitFor({timeout: 3000});
+  await page.locator('#category-list .editor-item-name').first().waitFor();
+  await page.waitForFunction(() => {
+    const top = document.getElementById('user-editor').getBoundingClientRect().top;
+    return top > -1 && top < 150;
+  }, null, {timeout: 3000});
+  await page.locator('#category-list .editor-item-name').first().click();
+  await page.locator('#channel-provider-select').selectOption(String(providerId));
+  const available = page.locator('#provider-channel-search');
+  const assigned = page.locator('#user-channel-search');
+  await available.fill('Available');
+  await page.locator('#assigned-channels-header').click();
+  await assertHidden(available, 'Only the chosen list should be visible on a phone');
+  await assigned.fill('last');
+  await page.locator('#available-channels-header').click();
+  await assertHidden(assigned, 'Switching lists should hide the other search');
+  if (await available.inputValue() !== 'Available' || await assigned.inputValue() !== 'last') {
+    throw new Error('Each list must keep its own search');
+  }
+  await available.fill('');
+  await page.locator('#assigned-channels-header').click();
+  await assigned.fill('');
+  await page.locator('#tab-stalker-btn').click();
+  await page.locator('#stalker-device-mac').fill('00:1A:79:00:00:42');
+  await page.locator('#stalker-device-form button').click();
+  await page.locator('#stalker-device-list button').first().waitFor();
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) {
+    throw new Error('Registered device controls must fit on a phone');
+  }
+  await page.setViewportSize({width: 844, height: 320});
+  for (const view of ['statistics', 'dashboard']) {
+    await page.locator('.navbar-toggler').click();
+    await page.locator('#navbarNav.collapse.show').waitFor();
+    await page.locator('#nav-' + view).click();
+    await page.locator('#navbarNav').waitFor({state: 'hidden', timeout: 3000});
+    await page.locator('#view-' + view).waitFor();
+  }
+  await page.locator('#tab-stalker-btn.active').waitFor({timeout: 3000});
+  await page.setViewportSize(desktop);
 }
 
 async function checkClientLogGroups(page, firstSeen, lastSeen, archiveMinute) {
@@ -407,10 +464,17 @@ async function run() {
     const userRow = adminPage.locator('#user-list li').filter({hasText: userUsername});
     await userRow.waitFor({state: 'visible', timeout: 15000});
     const clientRow = adminPage.locator('#user-list li').filter({hasText: clientUsername});
-    await userRow.getByText(userUsername, {exact: false}).first().click();
+    await checkMobileManager(adminPage, userRow.getByText(userUsername, {exact: false}).first(), providerId);
     await adminPage.locator('#tab-xtream-btn').click();
     await adminPage.locator('[data-toggle-password="xtream-pass"]').click();
+    await adminPage.route('**/api/providers', route => route.fulfill({
+      status: 503, json: {error: 'Test provider outage'}
+    }), {times: 1});
     await clientRow.getByText(clientUsername, {exact: false}).click();
+    await adminPage.getByText('Test provider outage').waitFor({timeout: 3000});
+    if (await adminPage.locator('#provider-list button').count()) {
+      throw new Error('Switching users must clear the previous provider actions even if the request fails');
+    }
     const notice = adminPage.locator('#xtream-password-unavailable');
     await assertVisible(notice, 'Missing client password must show recovery instructions');
     const secretFields = adminPage.locator('#xtream-pass, #epg-url, #m3u-link');
@@ -447,6 +511,13 @@ async function run() {
     await adminPage.locator('#epg-mapping-provider-select').selectOption(String(providerId));
     await adminPage.locator('#epg-mapping-tbody').getByText(liveFixture.channelName, {exact: true})
       .waitFor({state: 'visible', timeout: 15000});
+    const desktop = adminPage.viewportSize();
+    await adminPage.setViewportSize({width: 375, height: 640});
+    if (await adminPage.locator('#view-epg-mapping th').evaluateAll(headers =>
+      headers.some(header => header.scrollWidth > header.clientWidth))) {
+      throw new Error('Mobile EPG headings must not overlap');
+    }
+    await adminPage.setViewportSize(desktop);
     // Reload recovers the accepted mapping job without submitting another request.
     let mappingStatus = 'running';
     let mappingStarts = 0;
@@ -493,6 +564,9 @@ async function run() {
     addLog.run('warn', 'Playwright archived incident target', archiveMinute - 1, null, null);
     addLog.run('info', 'Playwright archived incident wrong level', archiveMinute + 1, null, null);
     addLog.run('warn', 'Playwright separate fixture', archiveMinute + 1, null, null);
+    await userRow.getByText(userUsername, {exact: false}).first().click();
+    await adminPage.locator('#tab-stalker-btn').click();
+    await adminPage.locator('#tab-stalker.show').waitFor();
     await adminPage.locator('#nav-security').click();
     await adminPage.waitForFunction(() => document.getElementById('setting-geoip-license-key').value === 'playwright-private-license');
     for (const [level, icon] of Object.entries(clientLogIcons)) {
@@ -533,6 +607,11 @@ async function run() {
     await adminPage.unroute('**/api/settings');
     await assertHidden(adminPage.locator('#view-security'), 'Logout must hide the previous privileged view');
     await assertVisible(adminPage.locator('#view-dashboard'), 'The next account must start on the dashboard');
+    await assertVisible(adminPage.locator('#tab-channels.active'), 'Regular users must not start on a hidden admin tab');
+    await assertHidden(adminPage.locator('#tab-stalker'), 'Hide device management after logout');
+    await adminPage.locator('#tab-channels-btn').press('End');
+    await assertVisible(adminPage.locator('#tab-hdhr.active'), 'Keyboard navigation must skip the admin tab');
+    await adminPage.locator('#tab-hdhr-btn').press('Home');
     if (await adminPage.locator('#setting-geoip-license-key').inputValue()) throw new Error('Prior-session license key leaked into the next session');
     if (await adminPage.locator('#security-logs-tbody tr, #client-logs-tbody tr').count()) throw new Error('Prior-session logs leaked into the next session');
     await assertHidden(adminPage.locator('#provider-section'), 'Logout must clear provider access UI');

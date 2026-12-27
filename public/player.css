@@ -29,7 +29,9 @@ video {
   opacity: 0;
   transition: opacity 0.3s;
 }
-#player-container:hover #now-playing-bar,
+@media (hover: hover) {
+  #player-container:hover #now-playing-bar { opacity: 1; }
+}
 #player-container.show-info #now-playing-bar { opacity: 1; }
 #now-playing-channel {
   font-weight: 700; font-size: 14px; color: #fff;
@@ -160,9 +162,6 @@ video {
 #playback-settings .form-check:has(#transcode-switch:disabled) { display: none; }
 #playback-settings :is(.btn, .form-select) { min-height: 34px; font-size: 13px; }
 #playback-settings .btn-outline-light { border-color: #55576a; }
-@media (pointer: coarse) {
-  #playback-settings :is(.btn, .form-select) { min-height: 42px; }
-}
 #controls-bar {
   min-height: 46px;
   max-height: 32vh;
@@ -193,9 +192,11 @@ video {
 #guide-toggle:hover { color: white; }
 #search-input::placeholder { color: #a7a9b5; }
 
+/* Size the scrolling catalog from the remaining space, regardless of its row count. */
+#timeline-view, #list-view { flex: 1 1 0; }
+
 /* ── Timeline View ── */
 #timeline-view {
-  flex-grow: 1;
   min-height: min(130px, 22vh);
   display: flex;
   overflow: hidden;
@@ -205,7 +206,6 @@ video {
 
 /* ── List View (VOD) ── */
 #list-view {
-  flex-grow: 1;
   overflow-y: auto;
   background: #0a0a0f;
   display: none;
@@ -438,7 +438,7 @@ body:not(.guide-open) .channel-row { padding: 0 14px; gap: 12px; }
 body:not(.guide-open) .channel-row.active { box-shadow: inset 3px 0 #559aff; }
 body:not(.guide-open) #player-tabs .nav-link { color: #ceced8; }
 body:not(.guide-open) #player-tabs .active { color: white; }
-@media (min-width: 700px) and (min-aspect-ratio: 4/3) {
+@media (min-width: 568px) and (min-aspect-ratio: 4/3) {
   body:not(.guide-open) {
     display: grid;
     grid-template-columns: clamp(278px, 26vw, 380px) minmax(0, 1fr);
@@ -446,7 +446,7 @@ body:not(.guide-open) #player-tabs .active { color: white; }
   }
   body:not(.guide-open) #player-container { grid-area: 1 / 2 / 3; height: auto; min-height: 0; }
   body:not(.guide-open) #playback-settings { grid-area: 3 / 2; max-height: 32vh; }
-  body:not(.guide-open) #controls-bar { grid-area: 1 / 1; padding: 12px; max-height: 44vh; }
+  body:not(.guide-open) #controls-bar { grid-area: 1 / 1; padding: 12px; max-height: 55vh; }
   body:not(.guide-open) :is(#timeline-view, #list-view) { grid-area: 2 / 1 / 4; min-height: 0; min-width: 0; }
   body:not(.guide-open) #clock { display: none; }
   body:not(.guide-open) #guide-toggle { margin-left: auto; }
@@ -481,6 +481,26 @@ body:not(.guide-open) #player-tabs .active { color: white; }
     width: calc(100vw - 16px);
     max-height: min(190px, calc(56.25vw - 48px));
   }
+}
+
+@media (pointer: coarse) {
+  #playback-settings :is(.btn, .form-select) { min-height: 42px; }
+  /* Keep the native fullscreen button in the top corner visible. */
+  #player-status, #compatibility-info:not(:empty) { left: 50%; transform: translateX(-50%); }
+  /* Avoid Safari zooming into the search field. */
+  body #controls-bar .input-group #search-input { font-size: 16px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  body.guide-open {
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+  .guide-open #player-container { height: auto; min-height: 0; }
+  .guide-open #playback-settings { max-height: none; }
+  .guide-open :is(#controls-bar, #timeline-view) { grid-column: 1 / -1; min-height: 0; }
+  .guide-open #clock { display: none; }
+  .guide-open #controls-bar :is(#category-select, .input-group) { flex: 1 1 100px; min-width: 0; }
 }
 
 /* ── Catchup Badge ── */

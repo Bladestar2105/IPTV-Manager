@@ -654,7 +654,7 @@ async function loadStalkerDevices(userId) {
 
         devices.forEach(device => {
             const item = document.createElement('li');
-            item.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+            item.className = 'list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2';
 
             const details = document.createElement('div');
             const seen = device.last_seen ? new Date(device.last_seen * 1000).toLocaleString() : t('stalkerNever');
@@ -662,7 +662,7 @@ async function loadStalkerDevices(userId) {
             details.innerHTML = `<strong>${escapeHtml(device.mac)}</strong><br><small class="text-muted">${escapeHtml(t('stalkerLastSeen', { value: seen }))} · ${escapeHtml(pinStatus)}</small>`;
 
             const actions = document.createElement('div');
-            actions.className = 'd-flex align-items-center gap-1';
+            actions.className = 'd-flex flex-wrap align-items-center gap-1';
 
             const toggle = document.createElement('button');
             toggle.type = 'button';
@@ -692,7 +692,7 @@ async function loadStalkerDevices(userId) {
             pinInput.maxLength = 8;
             pinInput.autocomplete = 'new-password';
             pinInput.className = 'form-control form-control-sm';
-            pinInput.style.width = '7rem';
+            pinInput.style.width = '10rem';
             pinInput.placeholder = t('stalkerParentalPinOptional');
             pinInput.setAttribute('aria-label', t('stalkerParentalPin'));
             setPin.onclick = async () => {
@@ -756,6 +756,7 @@ async function loadStalkerDevices(userId) {
 function renderUserDetails(u) {
     if (selectedUserId !== u.id) {
         globalSelectedChannels.clear();
+        document.getElementById('provider-list').innerHTML = '';
         updateChannelProviderSelect([]);
     }
     selectedUser = u;
@@ -844,12 +845,17 @@ function renderUserDetails(u) {
     const stalkerTab = document.getElementById('tab-stalker-item');
     const canManageStalker = !!(currentUser && currentUser.is_admin);
     if (stalkerTab) stalkerTab.classList.toggle('d-none', !canManageStalker);
+    // Bootstrap's arrow keys skip disabled tabs, but can activate a hidden tab.
+    const stalkerButton = document.getElementById('tab-stalker-btn');
+    stalkerButton.disabled = !canManageStalker;
+    if (!canManageStalker && stalkerButton.classList.contains('active')) {
+        bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-channels-btn')).show();
+    }
     const stalkerPortalUrl = document.getElementById('stalker-portal-url');
     if (stalkerPortalUrl) stalkerPortalUrl.value = `${window.location.origin}/stalker_portal/c/`;
     if (canManageStalker) loadStalkerDevices(u.id);
 
     loadUserCategories();
-    loadProviders(u.id); // Refresh providers
     loadUserBackups();
 
     // Update provider form user select if not editing
@@ -857,6 +863,9 @@ function renderUserDetails(u) {
     if (provForm && !provForm.provider_id.value) {
         if(provForm.user_id) provForm.user_id.value = u.id;
     }
+    return loadProviders(u.id).catch(error => {
+        if (selectedUser === u) showToast(error.message, 'danger');
+    });
 }
 
 document.getElementById('stalker-device-form').addEventListener('submit', async event => {
@@ -933,10 +942,16 @@ async function loadUsers() {
     span.innerHTML = `${escapeHtml(u.username)} (id=${u.id})${displayExpiry}${displayNotes}`;
     span.className = 'flex-grow-1 py-1 text-break';
     span.style.cursor = 'pointer';
-    makeAccessible(span, () => {
+    makeAccessible(span, async () => {
       document.querySelectorAll('#user-list .list-group-item').forEach(el => el.classList.remove('active'));
       li.classList.add('active');
-      renderUserDetails(u);
+      // The provider card above the editor changes height when its rows arrive.
+      await renderUserDetails(u);
+      if (selectedUser === u && !document.getElementById('view-dashboard').classList.contains('d-none')
+          && window.matchMedia('(max-width: 991.98px)').matches) {
+        document.querySelector('#user-tabs .active')?.focus({preventScroll: true});
+        document.getElementById('user-editor').scrollIntoView();
+      }
     });
     
     const btnGroup = document.createElement('div');
@@ -1158,6 +1173,7 @@ async function loadProviders(filterUserId = null) {
   if (requestGeneration !== sessionGeneration || !currentUser) return;
   if (!currentUser.is_admin) await refreshCurrentUserPermissions();
   if (requestGeneration !== sessionGeneration || !currentUser) return;
+  if (filterUserId !== null && filterUserId !== selectedUserId) return;
 
   const canViewProviders = currentUser.is_admin || Number(currentUser.provider_access) === 1;
 
@@ -1240,7 +1256,7 @@ async function loadProviders(filterUserId = null) {
     }
 
     const row = document.createElement('div');
-    row.className = 'd-flex justify-content-between align-items-center';
+    row.className = 'd-flex flex-wrap justify-content-between align-items-center gap-2 text-break';
     row.innerHTML = `<div><strong>${escapeHtml(p.name)}</strong> <small>(${escapeHtml(p.url)})</small>${ownerInfo}${expiryInfo}${epgInfo}</div>`;
     
     const btnGroup = document.createElement('div');
@@ -1731,6 +1747,9 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     document.querySelectorAll('.modal.show').forEach(element => bootstrap.Modal.getInstance(element)?.hide());
     userCategoryChannelsData = [];
     userChannelSearch = '';
+    document.getElementById('user-channel-search').value = '';
+    document.getElementById('user-channel-search-clear').classList.add('d-none');
+    document.getElementById('show-available').checked = true;
     selectedCategoryId = null;
     epgMappingChannels = [];
     availableEpgChannels = [];
@@ -2820,7 +2839,7 @@ async function loadEpgSources() {
     
     sources.forEach(source => {
       const li = document.createElement('li');
-      li.className = 'list-group-item d-flex justify-content-between align-items-center';
+      li.className = 'list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2 text-break';
       
       const isProvider = typeof source.id === 'string' && source.id.startsWith('provider_');
       const lastUpdate = source.last_update ? new Date(source.last_update * 1000).toLocaleString() : t('never');
@@ -3632,9 +3651,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       changePasswordForm.addEventListener('submit', handleChangePassword);
   }
 
-  // Check authentication on page load
-  checkAuthentication();
-
   // Init Headers
   const availHeader = document.getElementById('available-channels-header');
   if (availHeader) availHeader.textContent = t('available', {count: 0});
@@ -3692,6 +3708,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.addEventListener('click', (e) => {
     // 1. switchView links
     const viewBtn = e.target.closest('[data-view]');
+    if (viewBtn || e.target.closest('[data-action="action-logout"]')) {
+        bootstrap.Collapse.getInstance(document.getElementById('navbarNav'))?.hide();
+    }
     if (viewBtn) {
         e.preventDefault();
         switchView(viewBtn.dataset.view);
@@ -3782,6 +3801,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // The login dialog can open synchronously, so register modal focus first.
+  checkAuthentication();
   console.log(' IPTV-Manager loaded with i18n & local assets');
 });
 
@@ -3824,7 +3845,7 @@ function switchView(viewName) {
   }
 
   // Update nav active state
-  document.querySelectorAll('.nav-link').forEach(el => {
+  document.querySelectorAll('#navbarNav [data-view]').forEach(el => {
     el.classList.remove('active');
     el.removeAttribute('aria-current');
   });

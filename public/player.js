@@ -1714,11 +1714,14 @@ function escapeHtml(unsafe) {
       initNativePlayer(url, streamType);
     } else if (wantTranscode) {
       initTranscodedPlayer(url, streamType);
+    } else if (extension === 'm3u8' || (isIOS && extension === 'ts')) {
+      const playlist = extension === 'ts' ? url.replace(/\.ts($|[?#])/i, '.m3u8$1') : url;
+      // Native iOS HLS can stall when a playlist refresh renews the same segment's proxy URL.
+      const useHls = !isIOS || (streamType === 'live' && !stream.drm && !stream.archiveProgram);
+      if (useHls && typeof Hls !== 'undefined' && Hls.isSupported()) initHlsPlayer(playlist, streamType);
+      else initNativePlayer(playlist, streamType);
     } else if (extension === 'ts') {
-      if (isIOS) {
-        var hlsUrl2 = url.replace(/\.ts($|[?#])/i, '.m3u8$1');
-        initNativePlayer(hlsUrl2, streamType);
-      } else if (typeof mpegts !== 'undefined' && mpegts.isSupported()) {
+      if (typeof mpegts !== 'undefined' && mpegts.isSupported()) {
         if (autoVideo(stream)) {
           const hevc = MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
           url = withQueryParam(url, 'browser_video', hevc ? 'hevc' : 'avc');
@@ -1730,8 +1733,6 @@ function escapeHtml(unsafe) {
       } else {
         initNativePlayer(url, streamType);
       }
-    } else if (extension === 'm3u8' && !isIOS && typeof Hls !== 'undefined' && Hls.isSupported()) {
-      initHlsPlayer(url, streamType);
     } else {
       initNativePlayer(url, streamType);
     }
@@ -1767,6 +1768,8 @@ function escapeHtml(unsafe) {
     if (hls) {
       try { hls.destroy(); } catch (e) { /* ignore */ }
       hls = null;
+      // Hls.js disables AirPlay while using ManagedMediaSource.
+      video.disableRemotePlayback = false;
     }
     if (dashPlayer) {
       try { dashPlayer.destroy(); } catch (e) { /* ignore */ }
@@ -1819,17 +1822,18 @@ function escapeHtml(unsafe) {
           conversionError(data.type === Hls.ErrorTypes.NETWORK_ERROR ? 'playbackNetworkError' : 'compatibilityFailed');
           return;
         }
+        // Hls.js cannot recover until the initial playlist supplies a playable level.
+        if (!hls.levels.length) {
+          if (activeStream.archiveProgram && data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR && data.response?.code === 404) {
+            showToast(t('catchupUnavailable'), 'danger', 6000);
+            setPlayerStatus(t('error'), 'danger');
+          } else {
+            handlePlaybackFailure(type, data.type === Hls.ErrorTypes.NETWORK_ERROR);
+          }
+          return;
+        }
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
-            if (activeStream.archiveProgram && data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) {
-              if (data.response?.code === 404) {
-                showToast(t('catchupUnavailable'), 'danger', 6000);
-                setPlayerStatus(t('error'), 'danger');
-              } else {
-                handlePlaybackFailure(type, true);
-              }
-              return;
-            }
             if (retryCount < MAX_RETRIES) {
               retryCount++;
               console.log('HLS network error, retry ' + retryCount + '/' + MAX_RETRIES);
@@ -2223,6 +2227,9 @@ function escapeHtml(unsafe) {
     });
   }
 
+  searchInput.addEventListener('keydown', function(event) {
+    if (event.key === 'Enter' && !event.isComposing) searchInput.blur();
+  });
   searchInput.addEventListener('input', debounce(function() {
     updateClearBtnVisibility();
     if (currentType === 'live') renderTimeline();
