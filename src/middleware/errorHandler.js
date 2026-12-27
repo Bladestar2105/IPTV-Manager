@@ -6,6 +6,11 @@ export const errorHandler = (err, req, res, next) => {
     return next(err);
   }
 
+  if (err.type === 'rate-limit.store-unavailable') {
+    console.warn('Rate limit store unavailable:', err.message);
+    return res.set('Retry-After', '1').status(503).json({ error: 'Rate limit service unavailable' });
+  }
+
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
       return res.status(400).json({ error: 'File too large' });

@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <title data-i18n="playerTitle">IPTV Web Player</title>
-  <link rel="icon" type="image/png" href="logo.png">
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/svg+xml" href="logo.svg" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
@@ -56,9 +58,9 @@
 <!-- Controls Bar -->
 <div id="controls-bar">
   <ul class="nav nav-pills flex-shrink-0" id="player-tabs" role="tablist">
-    <li class="nav-item" role="presentation"><a class="nav-link active" href="#" data-type="live" data-i18n="liveTV" role="tab" aria-selected="true" aria-controls="timeline-view">Live TV</a></li>
-    <li class="nav-item" role="presentation"><a class="nav-link" href="#" data-type="movie" data-i18n="movies" role="tab" aria-selected="false" aria-controls="list-view">Movies</a></li>
-    <li class="nav-item" role="presentation"><a class="nav-link" href="#" data-type="series" data-i18n="series" role="tab" aria-selected="false" aria-controls="list-view">Series</a></li>
+    <li class="nav-item" role="presentation"><button type="button" class="nav-link active" data-type="live" data-i18n="liveTV" role="tab" aria-selected="true" aria-controls="timeline-view">Live TV</button></li>
+    <li class="nav-item" role="presentation"><button type="button" class="nav-link" tabindex="-1" data-type="movie" data-i18n="movies" role="tab" aria-selected="false" aria-controls="list-view">Movies</button></li>
+    <li class="nav-item" role="presentation"><button type="button" class="nav-link" tabindex="-1" data-type="series" data-i18n="series" role="tab" aria-selected="false" aria-controls="list-view">Series</button></li>
   </ul>
   <button id="guide-toggle" class="btn btn-sm btn-outline-primary" type="button" aria-expanded="false" aria-controls="epg-grid" data-i18n="playerGuide">Guide</button>
 

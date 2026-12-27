@@ -22,6 +22,8 @@ describe('HDHomeRun Controller', () => {
     beforeEach(() => {
         req = {
             params: { token: 'testtoken', channelId: '1' },
+            path: '/testtoken/discover.json',
+            query: {},
             protocol: 'http',
             get: vi.fn().mockReturnValue('localhost:3000'),
             app: { get: vi.fn() }
@@ -38,7 +40,7 @@ describe('HDHomeRun Controller', () => {
     describe('discover', () => {
         it('should return discovery JSON for valid enabled user', async () => {
             const user = { id: 123, username: 'user', hdhr_enabled: 1, hdhr_token: 'testtoken' };
-            getXtreamUser.mockResolvedValue(user);
+            req.hdhrUser = user;
 
             await hdhrController.discover(req, res);
 
@@ -51,11 +53,17 @@ describe('HDHomeRun Controller', () => {
             }));
         });
 
+        it.each([[1, 1], [6, 6], [0, 3], [300, 255]])('reports the tuner count for a connection limit of %i', async (limit, expected) => {
+            req.hdhrUser = { id: 1, username: 'test', hdhr_token: 'testtoken', max_connections: limit };
+            await hdhrController.discover(req, res);
+            expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ TunerCount: expected }));
+        });
+
         it('should return 403 if user disabled', async () => {
             const user = { id: 123, username: 'user', hdhr_enabled: 0, hdhr_token: 'testtoken' };
             getXtreamUser.mockResolvedValue(user);
 
-            await hdhrController.discover(req, res);
+            await hdhrController.authorize(req, res, vi.fn());
 
             expect(res.status).toHaveBeenCalledWith(403);
         });
@@ -63,7 +71,7 @@ describe('HDHomeRun Controller', () => {
         it('should return 401 for invalid user', async () => {
             getXtreamUser.mockResolvedValue(null);
 
-            await hdhrController.discover(req, res);
+            await hdhrController.authorize(req, res, vi.fn());
 
             expect(res.status).toHaveBeenCalledWith(401);
         });
@@ -71,13 +79,11 @@ describe('HDHomeRun Controller', () => {
 
     describe('lineupStatus', () => {
         it('should return lineup status', async () => {
-            getXtreamUser.mockResolvedValue({ id: 1, hdhr_enabled: 1 });
-
             await hdhrController.lineupStatus(req, res);
 
             expect(res.json).toHaveBeenCalledWith({
                 ScanInProgress: 0,
-                ScanPossible: 1,
+                ScanPossible: 0,
                 Source: "Cable",
                 SourceList: ["Cable"]
             });
@@ -87,7 +93,7 @@ describe('HDHomeRun Controller', () => {
     describe('lineup', () => {
         it('should return channel lineup with token URLs (live only)', async () => {
             const user = { id: 123, username: 'user', hdhr_enabled: 1, hdhr_token: 'testtoken' };
-            getXtreamUser.mockResolvedValue(user);
+            req.hdhrUser = user;
 
             const mockChannels = [
                 { user_channel_id: '1', name: 'Channel 1', stream_type: 'live' },
@@ -124,7 +130,7 @@ describe('HDHomeRun Controller', () => {
     describe('auto', () => {
         it('should redirect to stream url', async () => {
             const user = { id: 123, username: 'user', hdhr_enabled: 1, hdhr_token: 'testtoken' };
-            getXtreamUser.mockResolvedValue(user);
+            req.hdhrUser = user;
 
             const mockChannel = { user_channel_id: '1', stream_type: 'live' };
 
@@ -142,7 +148,7 @@ describe('HDHomeRun Controller', () => {
 
         it('should return 404 if channel not found', async () => {
             const user = { id: 123, username: 'user', hdhr_enabled: 1 };
-            getXtreamUser.mockResolvedValue(user);
+            req.hdhrUser = user;
 
             const mockPrepare = vi.fn().mockReturnValue({
                 get: vi.fn().mockReturnValue(null)

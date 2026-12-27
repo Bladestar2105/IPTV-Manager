@@ -780,7 +780,7 @@ function escapeHtml(unsafe) {
 
     var frag = document.createDocumentFragment();
     var renderLimit = getCatalogRenderLimit(150);
-    filtered.slice(0, renderLimit).forEach(function(s) {
+    filtered.slice(0, renderLimit).forEach(function(s, index) {
       var a = document.createElement('a');
       a.className = 'list-group-item list-group-item-action vod-item bg-dark text-light';
 
@@ -789,10 +789,10 @@ function escapeHtml(unsafe) {
 
       if (s.logo) {
         var img = document.createElement('img');
+        img.loading = 'lazy';
         img.src = getProxiedUrl(s.logo);
         img.alt = s.name || '';
         img.style.cssText = 'width:40px;height:40px;object-fit:contain;margin-right:10px;border-radius:4px;background:#1a1a24;';
-        img.loading = 'lazy';
         img.onerror = function() { img.style.display = 'none'; };
         div.appendChild(img);
       }
@@ -838,7 +838,7 @@ function escapeHtml(unsafe) {
         return function(e) {
           e.preventDefault();
           if (currentType === 'series') {
-            renderSeriesEpisodes(stream);
+            renderSeriesEpisodes(stream, index);
             return;
           }
           document.querySelectorAll('.vod-item').forEach(function(e) { e.classList.remove('active'); });
@@ -853,9 +853,25 @@ function escapeHtml(unsafe) {
   }
 
   // ─── Series Episodes Renderer ───
-  async function renderSeriesEpisodes(series) {
+  async function renderSeriesEpisodes(series, index) {
     var generation = ++seriesDetailGeneration;
-    listView.innerHTML = '<div class="text-center p-4"><div class="spinner-border text-primary" role="status" aria-hidden="true"></div><div class="mt-2">' + (t('loading') || 'Loading...') + '</div></div>';
+    var scrollTop = listView.scrollTop;
+    listView.innerHTML = '';
+    var backBtn = document.createElement('button');
+    backBtn.className = 'btn btn-outline-secondary btn-sm m-3';
+    backBtn.textContent = '← ' + t('backToSeries');
+    backBtn.onclick = function() {
+      renderList();
+      listView.scrollTop = scrollTop;
+      listView.children[index]?.focus();
+    };
+    listView.appendChild(backBtn);
+    backBtn.focus();
+    var header = document.createElement('div');
+    header.className = 'text-center p-4';
+    header.setAttribute('role', 'status');
+    header.textContent = t('loading');
+    listView.appendChild(header);
 
     try {
       var seriesId = series.series_id || series.url.split('/').slice(-1)[0].split('.')[0];
@@ -865,31 +881,17 @@ function escapeHtml(unsafe) {
       var data = await res.json();
       if (generation !== seriesDetailGeneration || currentType !== 'series') return;
 
-      listView.innerHTML = '';
-
-      var backBtn = document.createElement('button');
-      backBtn.className = 'btn btn-outline-secondary btn-sm m-3';
-      backBtn.textContent = '← ' + (t('backToSeries') || 'Back to Series');
-      backBtn.onclick = function() {
-        renderList();
-      };
-      listView.appendChild(backBtn);
-
-      var header = document.createElement('div');
+      header.textContent = '';
       header.className = 'p-3 border-bottom border-secondary d-flex align-items-start text-light';
 
-      if (data.info && data.info.cover) {
+      var cover = getProxiedUrl(data.info?.cover || series.logo);
+      if (cover) {
         var img = document.createElement('img');
-        img.src = getProxiedUrl(data.info.cover);
-        img.alt = data.info.name || series.name || '';
+        img.src = cover;
+        img.alt = data.info?.name || series.name || '';
         img.style.cssText = 'width:80px;height:120px;object-fit:cover;margin-right:15px;border-radius:4px;background:#1a1a24;';
+        img.onerror = function() { img.remove(); };
         header.appendChild(img);
-      } else if (series.logo) {
-        var img2 = document.createElement('img');
-        img2.src = getProxiedUrl(series.logo);
-        img2.alt = series.name || '';
-        img2.style.cssText = 'width:80px;height:120px;object-fit:cover;margin-right:15px;border-radius:4px;background:#1a1a24;';
-        header.appendChild(img2);
       }
 
       var infoDiv = document.createElement('div');
@@ -912,7 +914,6 @@ function escapeHtml(unsafe) {
         infoDiv.appendChild(cast);
       }
       header.appendChild(infoDiv);
-      listView.appendChild(header);
 
       if (!data.episodes || Object.keys(data.episodes).length === 0) {
         var noEp = document.createElement('div');
@@ -980,7 +981,9 @@ function escapeHtml(unsafe) {
     } catch (e) {
       if (generation !== seriesDetailGeneration || currentType !== 'series') return;
       console.error('Render series error', e);
-      listView.innerHTML = '<div class="alert alert-danger m-3">' + t('errorLoadingData') + ': ' + escapeHtml(e.message) + '</div>';
+      header.className = 'alert alert-danger m-3';
+      header.setAttribute('role', 'alert');
+      header.textContent = t('errorLoadingData') + ': ' + e.message;
     }
   }
 
@@ -1067,9 +1070,9 @@ function escapeHtml(unsafe) {
 
       if (ch.logo) {
         var img = document.createElement('img');
+        img.loading = 'lazy';
         img.src = getProxiedUrl(ch.logo);
         img.alt = ch.name || '';
-        img.loading = 'lazy';
         img.onerror = function() { this.style.display = 'none'; };
         rowDiv.appendChild(img);
       }
@@ -1302,7 +1305,7 @@ function escapeHtml(unsafe) {
     stopButton.disabled = true;
     retryButton.hidden = true;
     nowPlayingChannel.textContent = nowPlayingProgram.textContent = '';
-    document.querySelectorAll('.channel-row.active').forEach(row => row.classList.remove('active'));
+    document.querySelectorAll('.channel-row.active, .vod-item.active').forEach(row => row.classList.remove('active'));
     transcodeSwitch.disabled = false;
     transcodeSwitch.checked = manualTranscodeEnabled;
     hideMpdInfo();
@@ -2026,7 +2029,7 @@ function escapeHtml(unsafe) {
   function initNativePlayer(url, type, converted) {
     if (!converted) {
       destroyAllPlayers();
-      setPlayerStatus(hasNativeHLS ? t('nativeHlsPlayback') : t('nativePlayback'), 'success');
+      setPlayerStatus(getMediaExtension(url) === 'm3u8' ? t('nativeHlsPlayback') : t('nativePlayback'), 'success');
     }
     const generation = playbackGeneration;
 
@@ -2188,13 +2191,29 @@ function escapeHtml(unsafe) {
   // ─── Event Listeners ───
 
   // Tab switching
-  document.querySelectorAll('#player-tabs .nav-link').forEach(function(link) {
+  const playerTabs = document.querySelectorAll('#player-tabs .nav-link');
+  playerTabs.forEach(function(link, index) {
+    link.addEventListener('keydown', function(e) {
+      let next;
+      switch (e.key) {
+        case 'ArrowLeft': next = (index + playerTabs.length - 1) % playerTabs.length; break;
+        case 'ArrowRight': next = (index + 1) % playerTabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = playerTabs.length - 1; break;
+        default: return;
+      }
+      e.preventDefault();
+      playerTabs[next].focus();
+      playerTabs[next].click();
+    });
     link.addEventListener('click', function(e) {
       e.preventDefault();
-      document.querySelectorAll('#player-tabs .nav-link').forEach(function(l) {
+      playerTabs.forEach(function(l) {
+        l.tabIndex = -1;
         l.classList.remove('active');
         l.setAttribute('aria-selected', 'false');
       });
+      e.currentTarget.tabIndex = 0;
       e.currentTarget.classList.add('active');
       e.currentTarget.setAttribute('aria-selected', 'true');
       void showCatalog(e.currentTarget.dataset.type);

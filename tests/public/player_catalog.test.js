@@ -231,6 +231,19 @@ test.each([['movie', 150], ['series', 150], ['live', 200]])('%s catalogs can con
   expect(container.children.some(node => node.tag === 'button')).toBe(false);
 });
 
+test.each(['live', 'movie', 'series'])('%s artwork is lazy before assigning src starts the request', type => {
+  const { context } = player(type, 1);
+  context.allChannels[0].logo = '/artwork.png';
+  const requests = [];
+  context.document.createElement = tag => {
+    const node = element(tag);
+    if (tag === 'img') Object.defineProperty(node, 'src', { set() { requests.push(node.loading); } });
+    return node;
+  };
+  context.renderView();
+  expect(requests).toEqual(['lazy']);
+});
+
 test('scrolling the channel list still moves the guide after horizontal navigation', () => {
   const { context } = player('live', 20);
   context.renderTimeline();

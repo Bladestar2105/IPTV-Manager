@@ -4,20 +4,24 @@ import { getXtreamUser } from '../services/authService.js';
 import { getBaseUrl } from '../utils/helpers.js';
 import { normalizeContainerExtension } from '../utils/containerExtension.js';
 
+// Only the path token may select a device account, including on the shared stream handlers.
+export async function authorize(req, res, next) {
+  const { token } = req.params;
+  const deny = (status, error) => req.path.endsWith('.json')
+    ? res.status(status).json({ error })
+    : res.status(status).send(error);
+  if (req.query.username != null || req.query.password != null ||
+      (req.query.token != null && req.query.token !== token)) return deny(401, 'Unauthorized');
+  const user = await getXtreamUser(req);
+  if (!user || user.hdhr_token !== token) return deny(401, 'Unauthorized');
+  if (user.is_share_guest || !user.hdhr_enabled) return deny(403, 'Access denied');
+  req.hdhrUser = user;
+  next();
+}
+
 export const discover = async (req, res) => {
   try {
-    // Authenticate the HDHomeRun token from the route parameter.
-    const user = await getXtreamUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    if (user.is_share_guest) return res.status(403).json({ error: 'Access denied' });
-
-    if (!user.hdhr_enabled) {
-        return res.status(403).json({ error: 'HDHomeRun emulation is disabled for this user' });
-    }
-
+    const user = req.hdhrUser;
     const deviceID = `1234${user.id.toString(16).padStart(4, '0')}`; // Simple unique ID
     // BaseURL uses the token, shielding the username/password
     const baseURL = `${getBaseUrl(req)}/hdhr/${user.hdhr_token}`;
@@ -26,7 +30,9 @@ export const discover = async (req, res) => {
       FriendlyName: `IPTV Manager (${user.username})`,
       ModelNumber: 'HDHR4-2US',
       FirmwareName: 'hdhomerun4_atsc',
-      TunerCount: 3,
+      // libhdhomerun stores one byte. Keep the existing default for unlimited accounts.
+      TunerCount: Number.isSafeInteger(user.max_connections) && user.max_connections > 0
+        ? Math.min(user.max_connections, 255) : 3,
       DeviceID: deviceID,
       DeviceAuth: 'test',
       BaseURL: baseURL,
@@ -40,16 +46,9 @@ export const discover = async (req, res) => {
 
 export const lineupStatus = async (req, res) => {
   try {
-    const user = await getXtreamUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-    if (user.is_share_guest) return res.status(403).json({ error: 'Access denied' });
-    if (!user.hdhr_enabled) return res.status(403).json({ error: 'Disabled' });
-
     res.json({
       ScanInProgress: 0,
-      ScanPossible: 1,
+      ScanPossible: 0,
       Source: "Cable",
       SourceList: ["Cable"]
     });
@@ -61,25 +60,16 @@ export const lineupStatus = async (req, res) => {
 
 export const lineup = async (req, res) => {
   try {
-    const user = await getXtreamUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-    if (user.is_share_guest) return res.status(403).json({ error: 'Access denied' });
-    if (!user.hdhr_enabled) return res.status(403).json({ error: 'Disabled' });
-
+    const user = req.hdhrUser;
     const channels = db.prepare(`
       SELECT
         uc.id as user_channel_id,
-        pc.name,
-        pc.stream_type,
-        pc.mime_type,
-        cat.name as category_name
+        COALESCE(NULLIF(uc.custom_name, ''), pc.name) as name
       FROM authorized_user_channels uc
       JOIN provider_channels pc ON pc.id = uc.provider_channel_id
       JOIN user_categories cat ON cat.id = uc.user_category_id
       WHERE cat.user_id = ? AND pc.stream_type = 'live' AND uc.is_hidden = 0
-      ORDER BY uc.sort_order
+      ORDER BY cat.sort_order, cat.id, uc.sort_order, uc.id
     `).all(user.id);
 
     const host = getBaseUrl(req);
@@ -104,13 +94,7 @@ export const lineup = async (req, res) => {
 
 export const auto = async (req, res) => {
   try {
-    const user = await getXtreamUser(req);
-    if (!user) {
-      return res.status(401).send('Unauthorized');
-    }
-    if (user.is_share_guest) return res.status(403).send('Access denied');
-    if (!user.hdhr_enabled) return res.status(403).send('Disabled');
-
+    const user = req.hdhrUser;
     const channelId = req.params.channelId;
     if (!channelId) return res.status(400).send('Bad Request');
 
@@ -147,15 +131,7 @@ export const auto = async (req, res) => {
 
 export const deviceXml = async (req, res) => {
   try {
-    const user = await getXtreamUser(req);
-    if (!user) {
-      return res.status(401).send('Unauthorized');
-    }
-    if (user.is_share_guest) return res.status(403).send('Access denied');
-    if (!user.hdhr_enabled) {
-      return res.status(403).send('Disabled');
-    }
-
+    const user = req.hdhrUser;
     const deviceID = `1234${user.id.toString(16).padStart(4, '0')}`;
     const baseURL = `${getBaseUrl(req)}/hdhr/${user.hdhr_token}`;
     const friendlyName = `IPTV Manager (${user.username})`;

@@ -281,6 +281,13 @@ export const changePassword = async (req, res) => {
       return res.status(401).json({error: 'invalid_old_password'});
     }
 
+    if (isAdmin && user.force_password_change) {
+      const reused = user.password.startsWith('$2b$')
+        ? await bcrypt.compare(newPassword, user.password)
+        : newPassword === oldPassword;
+      if (reused) return res.status(400).json({ error: 'initial_password_reused' });
+    }
+
     const newPasswordStored = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
 
     // Update password

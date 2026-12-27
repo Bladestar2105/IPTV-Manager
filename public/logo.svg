@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img">
+  <title>IPTV-Manager</title>
+  <defs>
+    <linearGradient id="ink" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop stop-color="#22d3ee"/>
+      <stop offset="0.57" stop-color="#60a5fa"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="13" width="108" height="83" rx="14" fill="#0a0e27" stroke="url(#ink)" stroke-width="8"/>
+  <path d="M43 108h34" stroke="#60a5fa" stroke-width="8" stroke-linecap="round"/>
+  <g fill="#60a5fa">
+    <rect x="21" y="30" width="32" height="12" rx="4"/>
+    <rect x="60" y="30" width="39" height="12" rx="4" fill="#1e3a8a"/>
+    <rect x="21" y="48.5" width="49" height="12" rx="4" fill="#22d3ee"/>
+    <rect x="77" y="48.5" width="22" height="12" rx="4" fill="#a78bfa"/>
+    <rect x="21" y="67" width="19" height="12" rx="4" fill="#1e3a8a"/>
+    <rect x="47" y="67" width="52" height="12" rx="4"/>
+  </g>
+  <path d="M57 25v59" stroke="#f9fafb" stroke-width="4" stroke-linecap="round"/>
+</svg>

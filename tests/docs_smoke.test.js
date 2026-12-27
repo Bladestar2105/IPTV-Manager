@@ -9,6 +9,13 @@ function readRepoFile(relativePath) {
 }
 
 describe('documentation smoke checks', () => {
+  it('keeps the Portainer example in sync with Compose except for the absolute host data path', () => {
+    const example = readRepoFile('README.md').match(/#### Portainer[^\n]*[\s\S]*?```yaml\n([\s\S]*?)\n```/);
+    const compose = readRepoFile('docker-compose.yml').split('\n')
+      .filter(line => line.trim() && !line.trimStart().startsWith('#')).join('\n');
+    expect(example?.[1]).toBe(compose.replace('./data:/data', '/opt/iptv-manager/data:/data'));
+  });
+
   it('labels both AI connection options as experimental in the user documentation', () => {
     for (const file of ['README.md', 'docs/AI_INTEGRATION.md', 'docs/CONFIGURATION.md', 'docs/API_REFERENCE.md']) {
       const text = readRepoFile(file);

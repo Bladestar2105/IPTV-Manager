@@ -2,7 +2,8 @@ import dgram from 'dgram';
 import os from 'os';
 import db from '../database/db.js';
 import { PORT } from '../config/constants.js';
-import { isUnsafeIP } from '../utils/helpers.js';
+import { BlockList } from 'node:net';
+import { expiryEpoch } from '../utils/stalker.js';
 
 const SSDP_ADDRESS = '239.255.255.250';
 const SSDP_PORT = 1900;
@@ -13,44 +14,6 @@ const SEARCH_TARGETS = [
     'ssdp:all',
     DEVICE_TYPE
 ];
-
-let cachedUsers = [];
-let cachedIps = [];
-let lastIpUpdate = 0;
-let getHdhrUsersStmt = null;
-
-export function refreshSsdpCache() {
-    try {
-        if (!getHdhrUsersStmt) {
-            getHdhrUsersStmt = db.prepare('SELECT id, username, hdhr_token FROM users WHERE hdhr_enabled = 1 AND is_active = 1');
-        }
-        cachedUsers = getHdhrUsersStmt.all();
-
-        const now = Date.now();
-        if (cachedIps.length === 0 || now - lastIpUpdate > 60000) {
-            // Refresh interface addresses at most once per minute for discovery responses.
-            cachedIps = getInterfaceAddresses();
-            lastIpUpdate = now;
-        }
-    } catch (e) {
-        console.error('SSDP Cache Refresh Error:', e);
-    }
-}
-
-// Get all non-internal IPv4 addresses
-function getInterfaceAddresses() {
-    const interfaces = os.networkInterfaces();
-    const addresses = [];
-    for (const name of Object.keys(interfaces)) {
-        for (const iface of interfaces[name]) {
-            if (iface.family === 'IPv4' && !iface.internal) {
-                addresses.push(iface.address);
-            }
-        }
-    }
-    if (addresses.length === 0) return ['127.0.0.1'];
-    return addresses;
-}
 
 // Send unicast response to M-SEARCH
 function sendResponse(socket, rinfo, user, localIp, st) {
@@ -127,98 +90,80 @@ function sendNotify(socket, user, localIp) {
 }
 
 export function startSSDP() {
+    const id = process.env.HDHR_SSDP_USER_ID?.trim();
+    const ip = process.env.HDHR_SSDP_INTERFACE?.trim();
+    if (!id && !ip) return;
+
     try {
-        const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        const iface = Object.values(os.networkInterfaces()).flat().find(i =>
+            i.family === 'IPv4' && !i.internal && i.address === ip);
+        const prefix = Number(iface?.cidr?.split('/')[1]);
+        const privateLan = new BlockList();
+        privateLan.addSubnet('10.0.0.0', 8);
+        privateLan.addSubnet('172.16.0.0', 12);
+        privateLan.addSubnet('192.168.0.0', 16);
+        if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) ||
+            !prefix || !privateLan.check(ip)) {
+            console.warn('SSDP disabled. Set HDHR_SSDP_USER_ID and HDHR_SSDP_INTERFACE to one user ID and a local private IPv4 address.');
+            return;
+        }
+        const subnet = new BlockList();
+        subnet.addSubnet(ip, prefix);
 
-        socket.on('listening', () => {
-            const address = socket.address();
-            console.log(`SSDP Service listening on ${address.address}:${address.port}`);
-
+        // LOCATION contains a bearer token. Recheck the account before every announcement.
+        const lookup = db.prepare(`SELECT id, hdhr_token, expiry_date FROM users
+            WHERE id = ? AND hdhr_enabled = 1 AND is_active = 1`);
+        function selectedUser() {
             try {
-                // Increase TTL for better reachability
-                socket.setMulticastTTL(4);
+                const user = lookup.get(Number(id));
+                if (!user || !/^[a-f0-9]{32}$/i.test(user.hdhr_token)) return;
+                const expires = expiryEpoch(user.expiry_date);
+                if (!expires || expires > Date.now() / 1000) return user;
             } catch (e) {
-                console.warn('SSDP: Failed to set Multicast TTL:', e.message);
+                console.error('SSDP user lookup failed:', e.message);
             }
+        }
 
-            // Join multicast group on all available interfaces
-            if (cachedIps.length === 0) cachedIps = getInterfaceAddresses();
-            cachedIps.forEach(ip => {
-                try {
-                    socket.addMembership(SSDP_ADDRESS, ip);
-                    console.log(`SSDP: Joined multicast group on ${ip}`);
-                } catch (e) {
-                    console.warn(`SSDP: Failed to join multicast group on ${ip}:`, e.message);
-                }
-            });
-        });
-
-        socket.on('message', (msg, rinfo) => {
-            // Security: Only respond to local/private IPs (SSRF protection reused)
-            // isUnsafeIP returns true for private IPs (10.*, 192.168.*, 127.*, etc.)
-            // We want to allow these and block public IPs.
-            if (process.env.NODE_ENV !== 'test') {
-                if (!isUnsafeIP(rinfo.address)) {
-                    return;
-                }
-            }
-
-            const message = msg.toString();
-            const headers = {};
-
-            message.split('\r\n').forEach(line => {
-                const parts = line.split(':');
-                if (parts.length >= 2) {
-                    headers[parts[0].trim().toUpperCase()] = parts.slice(1).join(':').trim();
-                }
-            });
-
-            // Handle M-SEARCH
-            if (message.startsWith('M-SEARCH') && headers['MAN'] === '"ssdp:discover"') {
-                const st = headers['ST'];
-
-                // Check if ST is supported
-                if (SEARCH_TARGETS.includes(st)) {
-                    if (cachedIps.length === 0) cachedIps = getInterfaceAddresses();
-                    const primaryIp = cachedIps[0] || '127.0.0.1';
-
-                    // Use cached users instead of hitting the DB per discovery probe
-                    cachedUsers.forEach(user => {
-                        sendResponse(socket, rinfo, user, primaryIp, st);
-                    });
-                }
-            }
-        });
-
-        socket.on('error', (err) => {
-            console.error(`SSDP Socket Error:\n${err.stack}`);
+        const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        let timer;
+        socket.on('error', err => {
+            console.error('SSDP Socket Error:', err.message);
+            clearInterval(timer);
             try { socket.close(); } catch {}
         });
 
-        // Initial cache population before socket binding
-        refreshSsdpCache();
-
-        // Bind to 0.0.0.0:1900 to listen on all interfaces
-        socket.bind(SSDP_PORT, '0.0.0.0');
-
-        // Periodic NOTIFY (every 60s)
-        setInterval(() => {
+        socket.on('listening', () => {
             try {
-                // Refresh cache periodically before broadcast
-                refreshSsdpCache();
-
-                if (cachedIps.length === 0) cachedIps = getInterfaceAddresses();
-                const primaryIp = cachedIps[0] || '127.0.0.1';
-
-                cachedUsers.forEach(user => {
-                    sendNotify(socket, user, primaryIp);
-                });
+                socket.setMulticastTTL(1);
+                socket.setMulticastInterface(ip);
+                socket.addMembership(SSDP_ADDRESS, ip);
             } catch (e) {
-                console.error('SSDP Periodic Notify Error:', e);
+                console.error('SSDP multicast setup failed:', e.message);
+                socket.close();
+                return;
             }
-        }, 60000);
+            console.log(`SSDP enabled for user ${id} on ${ip}. Devices on this network can access this account's lineup.`);
+            timer = setInterval(() => {
+                const user = selectedUser();
+                if (user) sendNotify(socket, user, ip);
+            }, 60000);
+        });
 
+        socket.on('message', (msg, rinfo) => {
+            if (!privateLan.check(rinfo.address) || !subnet.check(rinfo.address)) return;
+            const message = msg.toString();
+            if (!message.startsWith('M-SEARCH * HTTP/1.1\r\n')) return;
+            const headers = {};
+            for (const line of message.split('\r\n')) {
+                const colon = line.indexOf(':');
+                if (colon > 0) headers[line.slice(0, colon).trim().toUpperCase()] = line.slice(colon + 1).trim();
+            }
+            if (headers.MAN !== '"ssdp:discover"' || !SEARCH_TARGETS.includes(headers.ST)) return;
+            const user = selectedUser();
+            if (user) sendResponse(socket, rinfo, user, ip, headers.ST);
+        });
+        socket.bind(SSDP_PORT, '0.0.0.0');
     } catch (e) {
-        console.error('Failed to start SSDP service:', e);
+        console.error('Failed to start SSDP service:', e.message);
     }
 }

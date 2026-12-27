@@ -475,10 +475,12 @@ export const updateUser = async (req, res) => {
         updates.push('hdhr_enabled = ?');
         params.push(isEnabled);
 
-        if (isEnabled && !existing.hdhr_token) {
+        if (isEnabled && (!existing.hdhr_enabled || !existing.hdhr_token)) {
             const token = crypto.randomBytes(16).toString('hex');
             updates.push('hdhr_token = ?');
             params.push(token);
+        } else if (!isEnabled) {
+            updates.push('hdhr_token = NULL');
         }
     }
 

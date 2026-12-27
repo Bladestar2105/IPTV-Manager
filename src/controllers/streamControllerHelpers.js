@@ -27,7 +27,6 @@ const stmts = {
     getChannel: null,
     getStat: null,
     updateStat: null,
-    updateStatTimeOnly: null,
     insertStat: null,
     getSeriesAlias: null,
     getLegacySeriesAssignments: null,
@@ -75,23 +74,30 @@ export function getChannel(streamId, userId) {
 }
 
 export function getStat(channelId) {
-    if (!stmts.getStat) stmts.getStat = db.prepare('SELECT id, last_viewed FROM stream_stats WHERE channel_id = ?');
+    if (!stmts.getStat) stmts.getStat = db.prepare(`
+      SELECT id, last_viewed FROM stream_stats WHERE channel_id = ?
+      ORDER BY last_viewed DESC, id DESC LIMIT 1
+    `);
     return stmts.getStat.get(channelId);
 }
 
 export function updateStat(lastViewed, id) {
-    if (!stmts.updateStat) stmts.updateStat = db.prepare('UPDATE stream_stats SET views = views + 1, last_viewed = ? WHERE id = ?');
-    return stmts.updateStat.run(lastViewed, id);
-}
-
-export function updateStatTimeOnly(lastViewed, id) {
-    if (!stmts.updateStatTimeOnly) stmts.updateStatTimeOnly = db.prepare('UPDATE stream_stats SET last_viewed = ? WHERE id = ?');
-    return stmts.updateStatTimeOnly.run(lastViewed, id);
+    // Two workers can observe the same stale timestamp. Decide under SQLite's write lock.
+    if (!stmts.updateStat) stmts.updateStat = db.prepare(`
+      UPDATE stream_stats
+      SET views = COALESCE(views, 0) + CASE WHEN @lastViewed - COALESCE(last_viewed, 0) > 60 THEN 1 ELSE 0 END,
+          last_viewed = @lastViewed
+      WHERE id = @id AND COALESCE(last_viewed, 0) < @lastViewed
+    `);
+    return stmts.updateStat.run({ lastViewed, id });
 }
 
 export function insertStat(channelId, lastViewed) {
-    if (!stmts.insertStat) stmts.insertStat = db.prepare('INSERT INTO stream_stats (channel_id, views, last_viewed) VALUES (?, 1, ?)');
-    return stmts.insertStat.run(channelId, lastViewed);
+    if (!stmts.insertStat) stmts.insertStat = db.prepare(`
+      INSERT INTO stream_stats (channel_id, views, last_viewed)
+      SELECT ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM stream_stats WHERE channel_id = ?)
+    `);
+    return stmts.insertStat.run(channelId, lastViewed, channelId);
 }
 
 export function getSeriesEpisode(encodedId, userId) {
@@ -530,16 +536,12 @@ export async function reserveProviderSession(connectionId, user, provider, req, 
 export function recordStreamStat(channelId, label) {
   try {
     const now = Math.floor(Date.now() / 1000);
-    const existingStat = getStat(channelId);
-    if (existingStat) {
-      if (now - existingStat.last_viewed > 60) {
-        updateStat(now, existingStat.id);
-      } else {
-        updateStatTimeOnly(now, existingStat.id);
-      }
-    } else {
-      insertStat(channelId, now);
+    let existingStat = getStat(channelId);
+    if (!existingStat) {
+      if (insertStat(channelId, now).changes) return;
+      existingStat = getStat(channelId); // A concurrent first view created the row.
     }
+    if (existingStat) updateStat(now, existingStat.id);
   } catch (e) {
     console.error(`Error updating stream stats (${label}):`, e.message);
   }

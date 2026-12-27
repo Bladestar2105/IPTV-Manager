@@ -82,6 +82,28 @@ export async function checkPlayerLayout(browser, baseUrl) {
     await page.locator('.vod-item').first().waitFor();
     await checkPortrait(page.locator('#list-view'));
 
+    await page.keyboard.press('ArrowRight');
+    const series = page.locator('#player-tabs [data-type="series"]');
+    assert.ok(await series.evaluate(el => el === document.activeElement && el.getAttribute('aria-selected') === 'true'));
+    await search.fill('Channel 0');
+    const folder = page.locator('.vod-item');
+    await page.waitForFunction(() => document.querySelectorAll('.vod-item').length === 1);
+    const back = page.locator('#list-view button');
+    await page.route('**/player_api.php?*', route => route.fulfill({ status: 503 }), { times: 1 });
+    await folder.press('Enter');
+    await page.locator('#list-view [role="alert"]').waitFor({ timeout: 3000 });
+    await back.click();
+    assert.equal(await search.inputValue(), 'Channel 0');
+    assert.ok(await folder.evaluate(el => document.activeElement === el));
+    await page.route('**/player_api.php?*', route => route.fulfill({ json: {
+      info: { name: 'LongTitle'.repeat(12), cover: '/missing.png' }, episodes: {}
+    }}), { times: 1 });
+    await folder.tap();
+    await page.locator('#list-view h5').waitFor();
+    await page.locator('#list-view img').waitFor({ state: 'hidden', timeout: 3000 });
+    assert.ok(await page.locator('#list-view').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await back.click();
+
     let userId = 1;
     await page.route('**/api/player/session', route => route.fulfill({ json: {id: userId} }));
     await page.route('**/api/player/channels.json*', route => route.fulfill({ json: [

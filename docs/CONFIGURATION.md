@@ -271,6 +271,33 @@ network panel, confirm that the response to `POST /api/player/token` sets
 `Secure` on `player_session`. If it is missing, verify the peer address and
 forwarded protocol. Keep the token and cookie values private.
 
+### HDHomeRun discovery
+
+Manual device URLs work without multicast. SSDP is off by default, including
+on upgrades. To advertise **one** enabled account on a trusted LAN, set both
+variables and restart the server.
+
+- `HDHR_SSDP_USER_ID` is the positive numeric ID shown next to the selected
+  username. Verify this ID again after restoring or replacing the database.
+- `HDHR_SSDP_INTERFACE` is the server's private IPv4 address on that LAN, for
+  example `192.168.1.10`. It must be assigned to an interface visible to the
+  server process. A host address outside the container will not work. The
+  default Docker bridge does not provide direct LAN multicast discovery.
+
+Missing or invalid settings leave discovery off. The scheduler joins the
+SSDP group on the selected interface (UDP 1900, multicast TTL 1), replies to
+searches from that private subnet and announces the device every minute.
+Only active, unexpired users with HDHomeRun enabled are eligible. This is
+UPnP discovery. Clients requiring the native tuner discovery protocol may
+still need a manual URL.
+
+**Anyone receiving the announcement can copy the playback token.** Use only
+a trusted, isolated LAN. Keep UDP 1900 off the Internet and limit access to
+the Manager HTTP port. To revoke a previously distributed URL, remove the
+SSDP settings, restart the service, disable HDHomeRun for the account and
+save. Enabling it again creates a fresh URL. Update authorized clients.
+Simply removing SSDP settings leaves existing URLs valid.
+
 ### Live video conversion
 
 `LIVE_COMPATIBILITY_MAX` limits simultaneous encoders per installation
@@ -353,6 +380,9 @@ require a list refresh if it ignores HTTP cache directives.
   grants under `/api/proxy/resource` and compact license grants under `/r`
   do not consume this API quota; image grants
   and invalid grants remain subject to it.
+  When the shared counter cannot confirm an increment, the worker returns
+  HTTP 503 with `Retry-After: 1` before running the route. The primary may
+  have already counted the request. A confirmed quota violation returns HTTP 429.
 - `API_RATE_LIMIT_WINDOW_MS`: General API rate limit window in milliseconds.
   Defaults to `60000` (1 minute).
 - `AUTH_RATE_LIMIT_MAX`: Maximum requests per IP for login, password changes,
