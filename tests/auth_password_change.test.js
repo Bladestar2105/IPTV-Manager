@@ -44,11 +44,11 @@ describe('self-service password changes', () => {
   });
 
   const authenticate = query => getXtreamUser({ query, params: {}, ip: '127.0.0.1' });
-  const change = (isAdmin, oldPassword = 'old-password') => {
+  const change = (isAdmin, oldPassword = 'old-password', newPassword = 'new-password') => {
     const res = response();
     return changePassword({
       user: { id: userId, is_admin: isAdmin },
-      body: { oldPassword, newPassword: 'new-password', confirmPassword: 'new-password' },
+      body: { oldPassword, newPassword, confirmPassword: newPassword },
       ip: '127.0.0.1'
     }, res).then(() => res);
   };
@@ -74,6 +74,12 @@ describe('self-service password changes', () => {
     db.prepare('INSERT INTO admin_users (id, username, password, force_password_change) VALUES (?, ?, ?, 1)')
       .run(userId, `password_admin_${userId}`, bcrypt.hashSync('old-password', 4));
     expect(await authenticate({ token: playerToken })).toMatchObject({ id: userId });
+
+    const unchanged = await change(true, 'old-password', 'old-password');
+    expect(unchanged.statusCode).toBe(400);
+    expect(unchanged.body.error).toBe('initial_password_reused');
+    expect(db.prepare('SELECT force_password_change, token_version FROM admin_users WHERE id = ?').get(userId))
+      .toEqual({ force_password_change: 1, token_version: 0 });
 
     expect((await change(true)).statusCode).toBe(200);
 

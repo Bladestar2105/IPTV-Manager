@@ -6,9 +6,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>IPTV-Manager</title>
-  <link rel="icon" type="image/png" href="logo.png">
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/svg+xml" href="logo.svg" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link href="vendor/bootstrap.min.css" rel="stylesheet">
   <link href="vendor/bootstrap-icons.min.css" rel="stylesheet">
   <link href="style.css" rel="stylesheet">
@@ -18,15 +20,15 @@
 
   <!-- Navbar -->
   <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4 d-none" id="main-navbar">
-    <div class="container-fluid">
+    <div class="container-fluid my-0 py-2">
       <a class="navbar-brand d-flex align-items-center gap-2" href="#">
-        <img src="logo.png" alt="IPTV-Manager Logo" width="30" height="30" class="d-inline-block align-text-top">
+        <img src="logo.svg" alt="IPTV-Manager Logo" width="30" height="30" class="d-inline-block align-text-top">
         IPTV-Manager
       </a>
       <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" data-i18n-label="toggleNavigation">
         <span class="navbar-toggler-icon"></span>
       </button>
-      <div class="collapse navbar-collapse" id="navbarNav">
+      <div class="collapse navbar-collapse flex-wrap" id="navbarNav">
         <ul class="navbar-nav me-auto">
           <li class="nav-item">
             <a class="nav-link active" href="#" data-view="dashboard" id="nav-dashboard" aria-current="page" data-i18n="dashboard">Dashboard</a>
@@ -79,7 +81,7 @@
     <!-- View: Dashboard -->
     <div id="view-dashboard">
       <!-- Editing Banner -->
-      <div id="editing-share-banner" class="alert alert-warning d-flex justify-content-between align-items-center mb-3 d-none">
+      <div id="editing-share-banner" class="alert alert-warning d-flex flex-wrap text-break gap-2 justify-content-between align-items-center mb-3 d-none">
          <div>
             <strong data-i18n="editingShare">Editing Share:</strong> <span id="editing-share-name-display"></span>.
             <span data-i18n="editShareInstructions">Modify channel selection and click 'Update Share'.</span>
@@ -88,7 +90,7 @@
       </div>
 
       <!-- Stats Cards -->
-      <div class="row mb-4" id="dashboard-stats-bar">
+      <div class="row row-cols-2 mb-4" id="dashboard-stats-bar">
         <div class="col-md-3">
           <div class="card mb-3 text-center">
             <div class="card-body">
@@ -130,21 +132,21 @@
             <div class="card-header" data-i18n="userManagement">User Management</div>
             <div class="card-body">
                <form id="user-form" class="row g-2 mb-3 align-items-start">
-                  <div class="col-12 col-md-4 col-lg-3"><input class="form-control form-control-sm" name="username" autocomplete="off" data-i18n-placeholder="username" data-i18n-label="username" placeholder="Username" required /></div>
-                  <div class="col-12 col-md-4 col-lg-4">
+                  <div class="col-12 col-lg-5"><input class="form-control form-control-sm" name="username" autocomplete="off" data-i18n-placeholder="username" data-i18n-label="username" placeholder="Username" required /></div>
+                  <div class="col-12 col-lg-7">
                      <div class="input-group input-group-sm">
                         <input class="form-control" name="password" id="new-user-password" type="password" autocomplete="new-password" data-i18n-placeholder="password" data-i18n-label="password" placeholder="Password" required />
                         <button class="btn btn-outline-secondary" type="button" data-toggle-password="new-user-password" data-i18n-label="show_password" data-i18n-title="show_password"><i class="bi bi-eye" aria-hidden="true"></i></button>
                         <button class="btn btn-outline-secondary" type="button" data-copy-target="new-user-password" data-i18n-label="copyToClipboardAction" data-i18n-title="copyToClipboardAction"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                      </div>
                   </div>
-                  <div class="col-6 col-md-4 col-lg-3">
+                  <div class="col-6">
                      <select class="form-select form-select-sm" name="copy_from_user_id" id="copy-user-select" data-i18n-label="copyFromUser">
                         <option value="" data-i18n="copyFromUser">Copy from...</option>
                      </select>
                   </div>
-                  <div class="col-6 col-md-12 col-lg-2 d-flex gap-1 align-items-center">
-                     <button class="btn btn-sm btn-primary flex-grow-1 py-1 text-nowrap" type="submit" data-i18n="addUser">Add</button>
+                  <div class="col-6 d-flex gap-1 align-items-center">
+                     <button class="btn btn-sm btn-primary flex-grow-1 py-1 text-break" type="submit" data-i18n="addUser">Add</button>
                      <button class="btn btn-sm btn-outline-secondary py-1" type="button" data-action="action-generate-user" data-i18n-title="generateRandomUser" data-i18n-label="generateRandomUser"><i class="bi bi-lightning-fill" aria-hidden="true"></i></button>
                   </div>
                   <div class="col-12 mt-2">
@@ -197,12 +199,12 @@
         <!-- Main Content Area -->
         <div class="col-12">
            <!-- Details Panel -->
-           <div class="card mb-4">
-              <div class="card-header d-flex justify-content-between align-items-center">
+           <div id="user-editor" class="card mb-4">
+              <div class="card-header d-flex flex-wrap gap-2 justify-content-between align-items-center text-break">
                  <div>
                     <span data-i18n="selectedUser">Selected User</span>: <span id="selected-user-label" class="fw-bold">-</span>
                  </div>
-                 <div>
+                 <div class="d-flex flex-wrap gap-1">
                      <button id="header-shares-btn" class="btn btn-sm btn-warning me-1 d-none" data-i18n="manageShares">Manage Shares</button>
                      <button id="header-play-btn" class="btn btn-sm btn-success d-none" data-i18n="openWebPlayer">Open Web Player</button>
                  </div>
@@ -286,17 +288,19 @@
                              </div>
                              <select id="channel-provider-select" class="form-select form-select-sm mb-2" data-i18n-label="selectProvider"></select>
 
-                             <div class="row g-2">
-                                <div class="col-12 col-sm-6 col-md-12 col-lg-6">
-                                   <div class="border rounded p-1 small text-center mb-1" id="available-channels-header">Available</div>
+                             <div id="channel-lists">
+                                <input class="btn-check" type="radio" name="channel-list" id="show-available" aria-controls="available-channels" checked>
+                                <label class="border rounded p-1 small text-center" for="show-available" id="available-channels-header">Available</label>
+                                <input class="btn-check" type="radio" name="channel-list" id="show-assigned" aria-controls="assigned-channels">
+                                <label class="border rounded p-1 small text-center" for="show-assigned" id="assigned-channels-header">Assigned</label>
+                                <div id="available-channels">
                                    <div class="input-group input-group-sm mb-1">
                                       <input type="text" id="provider-channel-search" class="form-control" data-i18n-placeholder="searchAvailableChannels" data-i18n-label="searchAvailableChannels" placeholder="Search Available..." disabled />
                                       <button class="btn btn-outline-secondary d-none" type="button" id="provider-channel-search-clear" data-i18n-label="clearSearch" data-i18n-title="clearSearch"><span aria-hidden="true">✕</span></button>
                                    </div>
                                    <ul id="provider-channel-list" class="list-group small mt-1 max-h-300-scroll"></ul>
                                 </div>
-                                <div class="col-12 col-sm-6 col-md-12 col-lg-6">
-                                   <div class="border rounded p-1 small text-center mb-1" id="assigned-channels-header">Assigned</div>
+                                <div id="assigned-channels" tabindex="-1">
                                    <div class="input-group input-group-sm mb-1">
                                       <input type="text" id="user-channel-search" class="form-control" data-i18n-placeholder="searchAssignedChannels" data-i18n-label="searchAssignedChannels" placeholder="Search Assigned..." disabled />
                                       <button class="btn btn-outline-secondary d-none" type="button" id="user-channel-search-clear" data-i18n-label="clearSearch" data-i18n-title="clearSearch"><span aria-hidden="true">✕</span></button>
@@ -320,14 +324,14 @@
                     <!-- Backups Tab -->
                     <div class="tab-pane fade" id="tab-backups" role="tabpanel" aria-labelledby="tab-backups-btn">
                        <div class="d-flex justify-content-between align-items-center mb-3">
-                          <h6 class="m-0" data-i18n="buildedCategoriesBackups">Builded Categories Backups</h6>
+                          <h6 class="m-0" data-i18n="categoryBackups">Category Backups</h6>
                           <button class="btn btn-sm btn-primary" id="btn-create-backup" data-i18n="createBackup">Create Backup</button>
                        </div>
                        <div class="alert alert-info small py-2 mb-3" id="backup-limit-info">
                           <span data-i18n="backupLimitInfo">Maximum 5 backups allowed. Older backups must be deleted to create new ones once the limit is reached.</span>
                        </div>
                        <div class="table-responsive">
-                          <table class="table table-sm table-striped">
+                          <table class="table table-sm table-striped mobile-rows">
                              <thead>
                                 <tr>
                                    <th data-i18n="name">Name</th>
@@ -396,10 +400,11 @@
 
                     <!-- HDHomeRun Tab -->
                     <div class="tab-pane fade" id="tab-hdhr" role="tabpanel" aria-labelledby="tab-hdhr-btn">
+                       <p class="alert alert-info small d-none" id="hdhr-contact-admin" data-i18n="hdhrContactAdmin">Ask your administrator for your HDHomeRun device URL.</p>
                        <div id="hdhr-enabled-section" class="d-none">
                           <div class="alert alert-info small">
-                             <span data-i18n="useUrlToConfigurePlex">Use the URL below to configure Plex DVR or Emby Live TV.</span>
-                             <br><strong data-i18n="note">Note:</strong> <span data-i18n="featureEmulatesHDHomeRun">This feature emulates an HDHomeRun tuner.</span>
+                             <span data-i18n="hdhrManualUrl">Enter the entire URL manually in a client that supports a device URL with a path.</span>
+                             <br><strong data-i18n="note">Note:</strong> <span data-i18n="hdhrTokenWarning">Keep the URL private. Anyone with it can access this account’s streams.</span>
                           </div>
                           <div class="mb-3">
                              <label class="form-label small fw-bold" for="hdhr-url" data-i18n="deviceUrl">Device URL</label>
@@ -429,10 +434,10 @@
                              <button class="btn btn-outline-secondary" data-copy-target="stalker-portal-url" data-i18n-label="stalkerCopyPortalUrl" data-i18n-title="stalkerCopyPortalUrl" aria-label="Copy portal URL" title="Copy portal URL"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                           </div>
                        </div>
-                       <form id="stalker-device-form" class="input-group input-group-sm mb-3">
+                       <form id="stalker-device-form" class="d-flex flex-column flex-md-row gap-2 mb-3">
                           <input id="stalker-device-mac" class="form-control" autocomplete="off" placeholder="00:1A:79:00:00:00" data-i18n-label="stalkerDeviceMac" aria-label="Device MAC address" required>
                           <input id="stalker-device-pin" class="form-control" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="new-password" data-i18n-placeholder="stalkerParentalPinOptional" data-i18n-label="stalkerParentalPin" aria-label="Parental PIN" placeholder="Optional PIN">
-                          <button class="btn btn-primary" type="submit" data-i18n="stalkerAddDevice">Add device</button>
+                          <button class="btn btn-primary flex-shrink-0" type="submit" data-i18n="stalkerAddDevice">Add device</button>
                        </form>
                        <ul id="stalker-device-list" class="list-group small"></ul>
                     </div>
@@ -444,9 +449,9 @@
       </div>
       
       <div class="card mt-4" id="epg-sources-card">
-         <div class="card-header d-flex justify-content-between align-items-center">
+         <div class="card-header d-flex flex-wrap gap-2 justify-content-between align-items-center">
             <span data-i18n="epgSources">EPG Sources</span>
-            <div>
+            <div class="d-flex flex-wrap gap-1">
                <button id="add-epg-source-btn" class="btn btn-sm btn-primary" data-i18n-label="addEpgSource" data-i18n-title="addEpgSourceTitle"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
                <button id="browse-epg-sources-btn" class="btn btn-sm btn-secondary"><i class="bi bi-journal-text" aria-hidden="true"></i> <span data-i18n="browse">Browse</span></button>
                <button id="update-all-epg-btn" class="btn btn-sm btn-info"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> <span data-i18n="updateAll">Update All</span></button>
@@ -708,31 +713,31 @@
             </div>
             <div class="card-body">
               <div class="row text-center">
-                <div class="col-md-3 mb-3 mb-md-0">
+                <div class="col-6 col-md-3 mb-3 mb-md-0">
                   <h6 class="text-muted" data-i18n="cpuUtilization">CPU</h6>
-                  <p class="display-6 fw-bold text-primary mb-1" id="sys-cpu">0%</p>
-                  <small class="text-muted"><span id="sys-cpu-cores">0</span> <span data-i18n="cores">Cores</span></small>
+                  <p class="display-6 fw-bold text-primary mb-1" id="sys-cpu">—</p>
+                  <small class="text-muted"><span id="sys-cpu-cores">—</span> <span data-i18n="cores">Cores</span></small>
                 </div>
-                <div class="col-md-3 mb-3 mb-md-0">
+                <div class="col-6 col-md-3 mb-3 mb-md-0">
                   <h6 class="text-muted" data-i18n="memoryUtilization">Memory</h6>
-                  <p class="display-6 fw-bold text-success mb-1" id="sys-mem">0%</p>
-                  <small class="text-muted" id="sys-mem-detail">0 / 0 GB</small>
+                  <p class="display-6 fw-bold text-success mb-1" id="sys-mem">—</p>
+                  <small class="text-muted" id="sys-mem-detail">—</small>
                 </div>
-                <div class="col-md-3 mb-3 mb-md-0">
+                <div class="col-6 col-md-3 mb-3 mb-md-0">
                   <h6 class="text-muted" data-i18n="hddUtilization">HDD</h6>
-                  <p class="display-6 fw-bold text-info mb-1" id="sys-hdd">0%</p>
-                  <small class="text-muted" id="sys-hdd-detail">0 / 0 GB</small>
+                  <p class="display-6 fw-bold text-info mb-1" id="sys-hdd">—</p>
+                  <small class="text-muted" id="sys-hdd-detail">—</small>
                 </div>
-                <div class="col-md-3">
+                <div class="col-6 col-md-3">
                   <h6 class="text-muted" data-i18n="bandwidthUtilization">Network</h6>
-                  <div class="d-flex flex-column align-items-center justify-content-center h-100">
+                  <div class="d-flex flex-column align-items-center justify-content-center">
                       <div class="mb-1">
-                          <span class="badge bg-success" data-i18n="rx">Rx</span> <span id="sys-net-rx" class="fw-bold">0 KB/s</span>
-                          <div class="small text-muted mt-1"><span data-i18n="totalRx">Total:</span> <span id="sys-net-rx-total">0 MB</span></div>
+                          <span class="badge bg-success" data-i18n="rx">Rx</span> <span id="sys-net-rx" class="fw-bold">—</span>
+                          <div class="small text-muted mt-1"><span data-i18n="totalRx">Total:</span> <span id="sys-net-rx-total">—</span></div>
                       </div>
                       <div>
-                          <span class="badge bg-primary" data-i18n="tx">Tx</span> <span id="sys-net-tx" class="fw-bold">0 KB/s</span>
-                          <div class="small text-muted mt-1"><span data-i18n="totalTx">Total:</span> <span id="sys-net-tx-total">0 MB</span></div>
+                          <span class="badge bg-primary" data-i18n="tx">Tx</span> <span id="sys-net-tx" class="fw-bold">—</span>
+                          <div class="small text-muted mt-1"><span data-i18n="totalTx">Total:</span> <span id="sys-net-tx-total">—</span></div>
                       </div>
                   </div>
                 </div>
@@ -744,13 +749,13 @@
 
       <div class="row">
         <!-- Active Streams -->
-        <div class="col-md-6 mb-4">
-          <div class="d-flex justify-content-between align-items-center mb-2">
+        <div class="col-xl-6 mb-4">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
              <h3 data-i18n="activeStreams" class="m-0 border-0">Active Streams</h3>
-             <span class="badge bg-primary" id="active-stream-count">0</span>
+             <span class="badge bg-primary" id="active-stream-count">—</span>
           </div>
           <div class="table-responsive max-h-400-scroll tv-container-border">
-              <table class="table table-striped mb-0 small">
+              <table class="table table-striped mb-0 small mobile-rows align-middle">
                 <thead>
                   <tr>
                     <th data-i18n="username">User</th>
@@ -768,18 +773,18 @@
         </div>
 
         <!-- Top Channels -->
-        <div class="col-md-6 mb-4">
-          <div class="d-flex justify-content-between align-items-center mb-2">
+        <div class="col-xl-6 mb-4">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
              <h3 data-i18n="topChannels" class="m-0 border-0">Top Channels</h3>
-             <button id="reset-stats-btn" class="btn btn-sm btn-outline-danger" data-i18n="resetStats">Reset Stats</button>
+             <button id="reset-stats-btn" class="btn btn-sm btn-outline-danger text-light border border-danger" data-i18n="resetStats" disabled>Reset views</button>
           </div>
           <div class="table-responsive max-h-400-scroll tv-container-border">
-              <table class="table table-striped mb-0 small">
+              <table class="table table-striped mb-0 small mobile-rows align-middle">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th data-i18n="channelName">Channel</th>
-                    <th data-i18n="streamCount">Viewers</th>
+                    <th data-i18n="streamCount">Views</th>
                     <th data-i18n="lastViewed">Last Viewed</th>
                   </tr>
                 </thead>
@@ -856,7 +861,7 @@
           </div>
       </div>
 
-      <div class="d-flex justify-content-between align-items-center mb-2">
+      <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
          <h3 data-i18n="channelMappingList" class="m-0 border-0">Channel List</h3>
          <div class="input-group input-group-sm w-250px">
             <input type="text" id="epg-mapping-search" class="form-control" data-i18n-placeholder="searchChannels" data-i18n-label="searchChannels" placeholder="Search channels...">
@@ -865,7 +870,7 @@
       </div>
 
       <div class="table-responsive max-h-600-scroll tv-container-border">
-        <table class="table table-striped table-hover mb-0 sticky-top-header" style="table-layout: fixed; width: 100%;">
+        <table class="table table-striped table-hover mb-0 sticky-top-header">
           <thead>
             <tr>
               <th class="th-w-5 d-none d-md-table-cell">#</th>
@@ -888,7 +893,7 @@
   </div>
 
   <!-- Category Import Modal -->
-  <div class="modal fade" id="importCategoryModal" tabindex="-1" aria-hidden="true" aria-labelledby="importCategoryModal-title">
+  <div class="modal" id="importCategoryModal" tabindex="-1" aria-hidden="true" aria-labelledby="importCategoryModal-title">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">
         <div class="modal-header">
@@ -896,7 +901,7 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal" data-i18n-label="close" data-i18n-title="close"></button>
         </div>
         <div class="modal-body">
-          <div class="mb-3 d-flex gap-2 justify-content-center">
+          <div class="mb-3 d-flex flex-wrap gap-2 justify-content-center">
              <div class="form-check">
                <input class="form-check-input import-type-radio" type="radio" name="import-type" id="import-type-live" value="live" checked>
                <label class="form-check-label" for="import-type-live" data-i18n="typeLive">Live</label>
@@ -924,15 +929,16 @@
                <button class="btn btn-sm btn-outline-secondary" id="cat-deselect-all" data-i18n="deselectAll">Deselect All</button>
              </div>
              <div>
-               <span id="cat-selected-count" class="badge bg-info">0</span>
+               <span id="cat-selected-count" class="badge bg-info text-dark" aria-live="polite">0</span>
              </div>
           </div>
           <ul id="provider-categories-list" class="list-group max-h-400-scroll">
             <li class="list-group-item text-muted" data-i18n="loadingCategories">Loading categories...</li>
           </ul>
+          <div id="category-import-empty" class="text-break d-none"></div>
         </div>
         <div class="modal-footer">
-          <div class="d-flex gap-2 w-100 justify-content-end">
+          <div class="d-flex flex-column flex-sm-row flex-wrap gap-2 w-100 justify-content-end">
              <button type="button" class="btn btn-primary" id="btn-import-selected"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> <span data-i18n="importSelected">Import Selected</span></button>
              <button type="button" class="btn btn-success" id="btn-import-selected-channels"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> <span data-i18n="importSelectedWithChannels">Import Selected w/ Channels</span></button>
              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="close">Close</button>
@@ -943,7 +949,7 @@
   </div>
 
   <!-- Sync Config Modal -->
-  <div class="modal fade" id="sync-config-modal" tabindex="-1" aria-hidden="true" aria-labelledby="sync-config-modalLabel">
+  <div class="modal" id="sync-config-modal" tabindex="-1" aria-hidden="true" aria-labelledby="sync-config-modalLabel">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1012,7 +1018,7 @@
   </div>
 
   <!-- Sync Logs Modal -->
-  <div class="modal fade" id="sync-logs-modal" tabindex="-1" aria-hidden="true" aria-labelledby="sync-logs-modalLabel">
+  <div class="modal" id="sync-logs-modal" tabindex="-1" aria-hidden="true" aria-labelledby="sync-logs-modalLabel">
     <div class="modal-dialog modal-xl">
       <div class="modal-content">
         <div class="modal-header">
@@ -1021,7 +1027,7 @@
         </div>
         <div class="modal-body">
           <div class="table-responsive">
-            <table class="table table-sm table-striped">
+            <table class="table table-sm table-striped mobile-rows">
               <thead>
                 <tr>
                   <th data-i18n="time">Time</th>
@@ -1046,7 +1052,7 @@
   </div>
 
   <!-- Add EPG Source Modal -->
-  <div class="modal fade" id="add-epg-source-modal" tabindex="-1" aria-hidden="true" aria-labelledby="add-epg-source-modalLabel">
+  <div class="modal" id="add-epg-source-modal" tabindex="-1" aria-hidden="true" aria-labelledby="add-epg-source-modalLabel">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1092,7 +1098,7 @@
   </div>
 
   <!-- Edit EPG Source Modal -->
-  <div class="modal fade" id="edit-epg-source-modal" tabindex="-1" aria-hidden="true" aria-labelledby="edit-epg-source-modalLabel">
+  <div class="modal" id="edit-epg-source-modal" tabindex="-1" aria-hidden="true" aria-labelledby="edit-epg-source-modalLabel">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1139,7 +1145,7 @@
   </div>
 
   <!-- Browse EPG Sources Modal -->
-  <div class="modal fade" id="browse-epg-sources-modal" tabindex="-1" aria-hidden="true" aria-labelledby="browse-epg-sources-modalLabel">
+  <div class="modal" id="browse-epg-sources-modal" tabindex="-1" aria-hidden="true" aria-labelledby="browse-epg-sources-modalLabel">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">
         <div class="modal-header">
@@ -1164,7 +1170,7 @@
   </div>
 
   <!-- Login Modal -->
-  <div class="modal fade" id="login-modal" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="login-modalLabel" aria-hidden="true">
+  <div class="modal" id="login-modal" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="login-modalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
         <div class="modal-header">
@@ -1172,7 +1178,7 @@
         </div>
         <div class="modal-body">
           <div class="text-center mb-4">
-             <img src="logo.png" alt="Logo" width="80" height="80">
+             <img src="logo.svg" alt="Logo" width="80" height="80">
           </div>
           <form id="login-form" >
             <div class="mb-3">
@@ -1190,6 +1196,7 @@
               <label for="login-otp" class="form-label" data-i18n="otp_code">2FA Code</label>
               <input type="text" class="form-control" id="login-otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" data-i18n-placeholder="otpPlaceholder" placeholder="123456" maxlength="6">
             </div>
+            <div id="change-password-success" class="alert alert-success d-none" role="status" data-i18n="password_changed_successfully"></div>
             <div id="login-error" class="alert alert-danger d-none"></div>
             <button type="submit" class="btn btn-primary w-100" id="login-btn" data-i18n="login">Login</button>
           </form>
@@ -1201,7 +1208,7 @@
     </div>
   </div>
 
-  <div class="modal fade" id="devices-modal" tabindex="-1" aria-labelledby="devices-title" aria-hidden="true">
+  <div class="modal" id="devices-modal" tabindex="-1" aria-labelledby="devices-title" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
       <div class="modal-content">
         <div class="modal-header">
@@ -1220,7 +1227,7 @@
   </div>
 
   <!-- OTP Modal -->
-  <div class="modal fade" id="otp-modal" tabindex="-1" aria-labelledby="otp-modalLabel" aria-hidden="true">
+  <div class="modal" id="otp-modal" tabindex="-1" aria-labelledby="otp-modalLabel" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1234,10 +1241,10 @@
                 <div id="otp-secret-text" class="mt-2 text-muted small"></div>
              </div>
              <p data-i18n="scan_qr">Scan the QR code with your authenticator app (Google Authenticator, Authy, etc.)</p>
-             <div class="input-group mb-3">
-                <input type="text" id="otp-verify-input" class="form-control" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" data-i18n-placeholder="otpPlaceholder" data-i18n-label="otpPlaceholder" placeholder="123456" aria-label="123456" maxlength="6">
-                <button class="btn btn-primary" data-action="action-verify-otp" data-i18n="verify">Verify</button>
-             </div>
+             <form class="input-group mb-3" id="otp-verify-form">
+                <input type="text" id="otp-verify-input" class="form-control" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required data-i18n-placeholder="otpPlaceholder" data-i18n-label="otp_code" placeholder="123456" maxlength="6">
+                <button class="btn btn-primary" type="submit" data-i18n="verify">Verify</button>
+             </form>
           </div>
 
           <div id="otp-status-active" class="text-center d-none">
@@ -1250,7 +1257,7 @@
   </div>
 
   <!-- Edit User Modal -->
-  <div class="modal fade" id="edit-user-modal" tabindex="-1" aria-labelledby="edit-user-modalLabel" aria-hidden="true">
+  <div class="modal" id="edit-user-modal" tabindex="-1" aria-labelledby="edit-user-modalLabel" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1317,7 +1324,7 @@
   </div>
 
   <!-- Change Password Modal -->
-  <div class="modal fade" id="change-password-modal" tabindex="-1" aria-labelledby="change-password-modalLabel" aria-hidden="true">
+  <div class="modal" id="change-password-modal" tabindex="-1" aria-labelledby="change-password-modalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
         <div class="modal-header">
@@ -1326,6 +1333,7 @@
         </div>
         <div class="modal-body">
           <form id="change-password-form" >
+            <p class="alert alert-warning d-none" id="mandatory-password-notice" data-i18n="force_password_change">You must change your password immediately.</p>
             <div class="mb-3">
               <label for="old-password" class="form-label" data-i18n="old_password">Old Password</label>
               <div class="input-group">
@@ -1349,7 +1357,6 @@
               </div>
             </div>
             <div id="change-password-error" class="alert alert-danger d-none"></div>
-            <div id="change-password-success" class="alert alert-success d-none"></div>
             <button type="submit" class="btn btn-primary w-100" id="change-password-btn" data-i18n="change_password">Change Password</button>
           </form>
         </div>
@@ -1358,7 +1365,7 @@
   </div>
 
   <!-- Add Provider Modal -->
-  <div class="modal fade" id="add-provider-modal" tabindex="-1" aria-labelledby="add-provider-modalLabel" aria-hidden="true">
+  <div class="modal" id="add-provider-modal" tabindex="-1" aria-labelledby="add-provider-modalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">
         <div class="modal-header">
@@ -1452,7 +1459,7 @@
   </div>
 
   <!-- Share Modal -->
-  <div class="modal fade" id="share-modal" tabindex="-1" aria-hidden="true" aria-labelledby="share-modalLabel">
+  <div class="modal" id="share-modal" tabindex="-1" aria-hidden="true" aria-labelledby="share-modalLabel">
     <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
@@ -1479,7 +1486,10 @@
              </div>
              <div class="mb-3">
                <label class="form-label" data-i18n="selectedChannels" for="share-channel-count">Selected Channels</label>
-               <div class="form-control" id="share-channel-count" readonly>0 channels</div>
+               <div class="d-flex align-items-center gap-2 flex-wrap">
+                 <output class="badge bg-secondary" id="share-channel-count">0</output>
+                 <button type="button" class="btn btn-outline-primary d-none" id="change-share-channels-btn" data-i18n="changeChannels">Change channels</button>
+               </div>
              </div>
 
              <div id="share-result" class="d-none">
@@ -1494,14 +1504,14 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-warning me-auto d-none" id="cancel-share-edit-btn" data-i18n="cancel">Cancel</button>
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="close">Close</button>
-          <button type="button" class="btn btn-primary" id="create-share-btn" data-i18n="createLink">Create Link</button>
+          <button type="submit" form="share-form" class="btn btn-primary" id="create-share-btn" data-i18n="createLink">Create Link</button>
         </div>
       </div>
     </div>
   </div>
 
   <!-- Shares List Modal -->
-  <div class="modal fade" id="shares-list-modal" tabindex="-1" aria-hidden="true" aria-labelledby="shares-list-modalLabel">
+  <div class="modal" id="shares-list-modal" tabindex="-1" aria-hidden="true" aria-labelledby="shares-list-modalLabel">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">
         <div class="modal-header">
@@ -1510,7 +1520,7 @@
         </div>
         <div class="modal-body">
            <div class="table-responsive">
-              <table class="table table-sm table-striped">
+              <table class="table table-sm table-striped mobile-rows">
                  <thead>
                     <tr>
                        <th data-i18n="name">Name</th>
@@ -1534,7 +1544,7 @@
   </div>
 
       <!-- EPG Channel Select Modal -->
-  <div class="modal fade" id="epg-select-modal" tabindex="-1" aria-hidden="true" aria-labelledby="epg-select-modalLabel">
+  <div class="modal" id="epg-select-modal" tabindex="-1" aria-hidden="true" aria-labelledby="epg-select-modalLabel">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">
         <div class="modal-header">

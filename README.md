@@ -3,10 +3,11 @@
   License: MIT
 -->
 <div align="center">
-  <img src="public/logo.png" alt="IPTV-Manager Logo" width="120" />
+  <img src="public/logo.svg" alt="IPTV-Manager Logo" width="120" />
   <h1>IPTV-Manager</h1>
   <p>Organize channels, movies and series into personal playlists and keep your TV guide in sync.</p>
   <p>
+    <a href="#screenshots">Screenshots</a> ·
     <a href="#using-docker-compose-or-portainer">Docker</a> ·
     <a href="#automated-installation">Debian / Ubuntu</a> ·
     <a href="#first-time-setup">First login</a> ·
@@ -80,27 +81,99 @@ in **Security**. Manager checks for changed data at startup.
 ## 🐳 Docker Installation (Recommended)
 
 ### Using Docker Compose or Portainer
-The standard stack is self-contained and uses Docker's default security profiles.
-It supports IPTV management and the experimental AI Assistant with API connections;
-it does not require extra files or host setup.
+
+The [standard Compose file](docker-compose.yml) runs one service with FFmpeg
+and local SQLite storage. It includes the web UI, the player and the API.
+Redis is optional. The standard Docker security profiles support AI API
+connections. Personal ChatGPT connections require the [separate overlay](#personal-chatgpt-in-docker).
+
+#### Portainer · Docker Standalone
+
+For a **new installation**, choose **Stacks → Add stack**, enter
+`iptv-manager` and select **Web editor**. Paste this stack. The only change
+from the repository file is the absolute data directory on the Docker host.
+
+```yaml
+services:
+  iptv-manager:
+    image: ghcr.io/bladestar2105/iptv-manager:latest
+    container_name: iptv-manager
+    restart: unless-stopped
+    stop_grace_period: 90s
+    ports:
+      - "${IPTV_BIND_ADDRESS:-0.0.0.0}:3000:3000"
+    volumes:
+      - /opt/iptv-manager/data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    environment:
+      - DATA_DIR=/data
+      - NODE_ENV=production
+      - AI_CODEX_ENABLED=false
+```
+
+1. Choose a dedicated, writable directory on the **Docker host**. Change
+   only the left side of the mount if needed. The container stores its
+   databases, encryption key and signing secret under `/data`.
+2. The default publishes port 3000 on every IPv4 interface. For a trusted
+   LAN, set `IPTV_BIND_ADDRESS` under **Environment variables** to the host's
+   LAN address. For a reverse proxy on the same host, use `127.0.0.1` and
+   follow the [proxy settings](docs/CONFIGURATION.md#https-and-player-sessions).
+   To change the host port to 8080, use `"${IPTV_BIND_ADDRESS:-0.0.0.0}:8080:3000"`.
+3. Optional server settings must be passed into the service. For example,
+   add `- INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD}` under
+   `environment` and define that variable in Portainer **before the first
+   deployment**. It cannot reset an existing administrator. The same pattern
+   works for `TRUST_PROXY` and `CLUSTER_WORKERS`. Leave HDHomeRun discovery
+   off for the default Docker bridge and use the manual device URLs.
+4. Click **Deploy the stack**. Check **Containers → iptv-manager → Logs**,
+   open `http://<docker-host>:3000` on your trusted LAN and complete
+   [First Time Setup](#first-time-setup). Use HTTPS for remote access.
+
+#### Docker Compose on the command line
 
 ```bash
 mkdir -p iptv-manager && cd iptv-manager
 curl -fsSL https://raw.githubusercontent.com/Bladestar2105/IPTV-Manager/main/docker-compose.yml -o docker-compose.yml
+docker compose config --quiet
 docker compose up -d
 ```
 
-In Portainer (Docker Standalone), paste `docker-compose.yml` into the stack's
-**Web editor**. Keep your existing port, environment and `/data` volume mapping
-when updating an existing stack. On the host, open [localhost:3000](http://localhost:3000)
-and follow [First Time Setup](#first-time-setup).
+This file stores data in `./data` beside `docker-compose.yml`. On the Docker
+host, open [localhost:3000](http://localhost:3000) and follow
+[First Time Setup](#first-time-setup).
 
-**Repair a stack reporting `opening seccomp profile ... no such file or directory`:**
-remove the complete `security_opt` block from that stack's editor, set
-`AI_CODEX_ENABLED=false`, and update the stack. Leave all data mounts unchanged;
-do not delete the stack or its volumes. This restores the standard Docker security
-profiles and the ordinary application/API connection path, not personal ChatGPT
-connections. An image pull alone cannot fix a missing Compose-side file.
+#### Updating an existing stack
+
+**Keep the existing source of the `/data` mount**, including a named volume
+if you already use one. Switching to an empty directory starts a fresh
+installation. Back up the full data directory with the service stopped and
+preserve any external keys, ports, network settings and security profiles.
+
+- **Portainer Web editor** — Open **Stacks → iptv-manager → Editor**,
+  compare with the current stack above and choose **Update the stack**.
+  Enable the image re-pull option when updating a moving tag. For stacks
+  deployed from Git, update the source file and use **Pull and redeploy**.
+- **Compose** — From the existing project directory, run `docker compose pull`
+  followed by `docker compose up -d`. Check the logs and confirm that the
+  previous users and channels are present.
+
+The default `:latest` follows builds from `main`. Use `:Stable-Latest` for
+the most recent published stable release, or pin the exact tag from
+[Releases](https://github.com/Bladestar2105/IPTV-Manager/releases).
+Pulling an image leaves the stack definition unchanged.
+
+If a standard stack reports `opening seccomp profile ... no such file or directory`,
+remove the optional ChatGPT `security_opt` block, set `AI_CODEX_ENABLED=false`
+and update the stack with the existing data mount. Keep unrelated security
+settings intact. To use personal ChatGPT connections, install the profiles below.
+
+See [Portainer stack creation](https://docs.portainer.io/user/docker/stacks/add),
+[updating a stack](https://docs.portainer.io/user/docker/stacks/edit) and
+[Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/).
 
 ### Personal ChatGPT in Docker
 The image already includes the pinned ChatGPT runtime. Its restricted sandbox
@@ -312,42 +385,53 @@ Optional tuning via environment variables:
 
 For most deployments, keep the defaults unless you have a specific operational need.
 
-## 📸 Screenshots
+## Screenshots
 
-| Login | Dashboard |
+These screenshots use sample accounts, channels and guide data. Select an
+image to see it at full size.
+
+| Manage users and providers | Watch live TV |
 |:---:|:---:|
-| ![Login Page](docs/images/login.png) | ![Dashboard](docs/images/dashboard.png) |
+| [![Manager dashboard with a user selected](docs/images/dashboard.png)](docs/images/dashboard.png) | [![Web player with channel list and current programmes](docs/images/web_player.png)](docs/images/web_player.png) |
+
+### On a phone
+
+| Organize channels | Choose a programme | Monitor streams |
+|:---:|:---:|:---:|
+| [![Channel editor with separate available and assigned lists](docs/images/mobile_channels.png)](docs/images/mobile_channels.png) | [![Mobile player above the channel list](docs/images/mobile_player.png)](docs/images/mobile_player.png) | [![System usage and active stream controls](docs/images/mobile_statistics.png)](docs/images/mobile_statistics.png) |
 
 <details>
-<summary>View library management, backups, guide, security and player screenshots</summary>
+<summary>Accounts, providers and backups</summary>
 
-| User Backups | Import/Export |
+| Sign in | Manage providers |
 |:---:|:---:|
-| ![User Backups](docs/images/backups.png) | ![Import/Export](docs/images/import_export.png) |
+| [![Manager sign-in form](docs/images/login.png)](docs/images/login.png) | [![Provider connections for the selected user](docs/images/providers.png)](docs/images/providers.png) |
+| **Category backups** | **Import and export** |
+| [![Restore or delete a saved category backup](docs/images/backups.png)](docs/images/backups.png) | [![Import and export settings](docs/images/import_export.png)](docs/images/import_export.png) |
+| **Security** | **Xtream credentials** |
+| [![Security settings and IP controls](docs/images/security.png)](docs/images/security.png) | [![Client settings with a masked password](docs/images/xtream_view.png)](docs/images/xtream_view.png) |
 
-| Categories | Channels |
+</details>
+
+<details>
+<summary>Channel lists and programme guides</summary>
+
+| Edit categories | Assign channels |
 |:---:|:---:|
-| ![Category Management](docs/images/categories.png) | ![Channel Assignment](docs/images/channels.png) |
+| [![Category editor](docs/images/categories.png)](docs/images/categories.png) | [![Available and assigned channels](docs/images/channels.png)](docs/images/channels.png) |
+| **EPG sources** | **Browse the guide** |
+| [![Configured guide sources](docs/images/epg_sources.png)](docs/images/epg_sources.png) | [![Browse channels from a guide source](docs/images/epg_browse.png)](docs/images/epg_browse.png) |
+| **Map guide channels** | **Player guide** |
+| [![Map provider channels to the programme guide](docs/images/epg_mapping.png)](docs/images/epg_mapping.png) | [![Programme timeline in the player](docs/images/player_guide.png)](docs/images/player_guide.png) |
 
-| Sync Logs |
-|:---:|
-| ![Sync Logs](docs/images/sync_logs.png) |
+</details>
 
-| EPG Sources | EPG Browse |
+<details>
+<summary>Statistics and sync logs</summary>
+
+| Active streams and channel views | Provider sync history |
 |:---:|:---:|
-| ![EPG Sources](docs/images/epg_sources.png) | ![EPG Browse](docs/images/epg_browse.png) |
-
-| EPG Mapping | Statistics |
-|:---:|:---:|
-| ![EPG Mapping](docs/images/epg_mapping.png) | ![Statistics](docs/images/statistics.png) |
-
-| Security | Xtream Credentials |
-|:---:|:---:|
-| ![Security](docs/images/security.png) | ![Xtream Credentials](docs/images/xtream_view.png) |
-
-| Web Player |
-|:---:|
-| ![Web Player](docs/images/web_player.png) |
+| [![System usage, active sessions and most watched channels](docs/images/statistics.png)](docs/images/statistics.png) | [![Provider sync results with status and channel counts](docs/images/sync_logs.png)](docs/images/sync_logs.png) |
 
 </details>
 
@@ -419,6 +503,16 @@ See the [API reference](docs/API_REFERENCE.md) for the full route inventory.
   to MP3 for software clients. A hardware-specific MAG portal UI is not included.
 
 ### HDHomeRun Emulation
+
+Enable HDHomeRun for a user, then copy the complete device URL from the
+HDHomeRun tab into a client that accepts a URL with a path. Treat this URL as
+a password. Clients that only accept a host and port or require hardware
+discovery cannot select a user on a shared port.
+
+Automatic announcements are off by default, including after an upgrade.
+See [optional discovery on a trusted LAN](docs/CONFIGURATION.md#hdhomerun-discovery)
+to advertise one account or revoke a previously announced URL.
+
 - `GET /hdhr/:token/discover.json`
 - `GET /hdhr/:token/lineup.json`
 - `GET /hdhr/:token/auto/v:channelId`

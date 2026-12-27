@@ -246,6 +246,25 @@ h5, h6 {
   color: var(--tv-blue-light);
 }
 
+.mobile-rows td, #epg-select-list li, #epg-suggest-list li {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 991.98px) {
+  .mobile-rows, .mobile-rows tbody, .mobile-rows tr, .mobile-rows td { display: block; }
+  .mobile-rows thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .mobile-rows tr { margin-bottom: .75rem; border: 1px solid var(--tv-border); }
+  .mobile-rows td { padding: .5rem; }
+  .mobile-rows td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: .5rem;
+    justify-items: start;
+  }
+  .mobile-rows td[data-label]::before { content: attr(data-label); color: var(--tv-blue-light); }
+  .mobile-rows td:has(button):not(:has(input)) { display: flex; flex-wrap: wrap; gap: .5rem; }
+}
+
 .btn-close {
   filter: invert(1);
 }
@@ -274,7 +293,7 @@ h5, h6 {
 
 .table thead th {
   background: var(--tv-blue-light);
-  color: white;
+  color: var(--tv-darker);
   border-color: var(--tv-border);
   font-weight: 600;
 }
@@ -344,7 +363,21 @@ hr {
   animation: glow 2s infinite;
 }
 
+@media (pointer: coarse) {
+  .btn-sm, .btn-group-sm > .btn, .input-group-sm > .btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  /* Keep Safari at the current zoom when editing compact controls. */
+  .form-control-sm, .form-select-sm, .input-group-sm > :is(.form-control, .form-select) {
+    font-size: 16px;
+  }
+}
+
 @media (max-width: 768px) {
+  #main-content { margin-top: 0; }
+  #dashboard-stats-bar .card-body { padding: .75rem .25rem; }
+  #dashboard-stats-bar .card-title { font-size: 1rem; }
   .container, .container-fluid {
     padding: 1rem;
   }
@@ -402,7 +435,7 @@ hr {
   box-shadow: 0 0 10px var(--tv-glow);
 }
 
-small, .small {
+small, .small, .form-text {
   color: var(--tv-text-secondary);
 }
 
@@ -448,8 +481,8 @@ span {
   color: var(--tv-text-secondary) !important;
 }
 
-.text-dark {
-  color: var(--tv-text-primary) !important;
+.badge:is(.bg-success, .bg-danger, .bg-warning, .bg-info) {
+  color: var(--tv-darker) !important;
 }
 
 .text-light {
@@ -627,6 +660,24 @@ span {
    background-color: rgba(239, 68, 68, 0.4) !important;
 }
 
+#channel-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25rem .5rem;
+}
+@media (min-width: 992px) {
+  #channel-lists > input { display: none; }
+  #channel-lists > label { pointer-events: none; }
+}
+@media (max-width: 991.98px) {
+  #channel-lists > label { cursor: pointer; min-height: 36px; align-content: center; }
+  #channel-lists > input:checked + label { background: var(--tv-blue); color: white; }
+  #channel-lists > input:focus-visible + label { outline: 2px solid var(--tv-cyan); }
+  #channel-lists > div { grid-column: 1 / -1; }
+  #show-available:checked ~ #assigned-channels,
+  #show-assigned:checked ~ #available-channels { display: none; }
+}
+
 /* Drag-and-drop feedback and handles */
 #category-list > li,
 #user-channel-list > li {
@@ -684,10 +735,16 @@ span {
   border-radius: 8px;
 }
 
-.th-w-5 { width: 5%; }
-.th-w-15 { width: 15%; }
-.th-w-25 { width: 25%; }
-.th-w-30 { width: 30%; }
+@media (min-width: 768px) {
+  #view-epg-mapping table { table-layout: fixed; }
+  .th-w-5 { width: 5%; }
+  .th-w-15 { width: 15%; }
+  .th-w-25 { width: 25%; }
+  .th-w-30 { width: 30%; }
+}
+@media (max-width: 767.98px) {
+  #view-epg-mapping :is(th, td) { padding: .5rem; font-size: .875rem; }
+}
 .qr-code-img { max-width: 200px; }
 
 /* Focus visible styles for accessibility */

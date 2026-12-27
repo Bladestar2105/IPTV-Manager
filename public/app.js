@@ -453,6 +453,8 @@ function initLanguageSelector() {
       if (setLanguage(e.target.value)) {
         updateFlag();
         translatePage();
+        document.getElementById('available-channels-header').textContent = t('available', {count: channelTotal});
+        document.getElementById('assigned-channels-header').textContent = t('assigned', {count: document.querySelectorAll('.user-chan-check').length});
         if (!document.getElementById('view-security').classList.contains('d-none')) {
           loadClientLogs(clientLogPage, clientLogSnapshot);
         }
@@ -493,17 +495,17 @@ function generateUser() {
 }
 
 function copyToClipboard(text, btnElement) {
-    if (!text) return;
+    if (!text || btnElement?.getAttribute('aria-disabled') === 'true') return;
 
     const handleSuccess = () => {
-        if (btnElement) {
+        if (btnElement && !btnElement.hasAttribute('aria-disabled')) {
             const originalHtml = btnElement.innerHTML;
             const originalClass = btnElement.className;
             const originalTitle = btnElement.getAttribute('title');
             const originalAriaLabel = btnElement.getAttribute('aria-label');
 
-            // Disable button to prevent rapid clicks and state corruption
-            btnElement.disabled = true;
+            // Keep focus inside the modal so Escape still works after copying.
+            btnElement.setAttribute('aria-disabled', 'true');
 
             // Visual feedback
             const isSmallBtn = btnElement.textContent.trim().length <= 2;
@@ -527,7 +529,7 @@ function copyToClipboard(text, btnElement) {
                 btnElement.innerHTML = originalHtml;
                 btnElement.className = originalClass;
                 btnElement.style.width = '';
-                btnElement.disabled = false;
+                btnElement.removeAttribute('aria-disabled');
 
                 // Restore attributes
                 if (originalTitle) btnElement.setAttribute('title', originalTitle);
@@ -654,7 +656,7 @@ async function loadStalkerDevices(userId) {
 
         devices.forEach(device => {
             const item = document.createElement('li');
-            item.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+            item.className = 'list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2';
 
             const details = document.createElement('div');
             const seen = device.last_seen ? new Date(device.last_seen * 1000).toLocaleString() : t('stalkerNever');
@@ -662,7 +664,7 @@ async function loadStalkerDevices(userId) {
             details.innerHTML = `<strong>${escapeHtml(device.mac)}</strong><br><small class="text-muted">${escapeHtml(t('stalkerLastSeen', { value: seen }))} · ${escapeHtml(pinStatus)}</small>`;
 
             const actions = document.createElement('div');
-            actions.className = 'd-flex align-items-center gap-1';
+            actions.className = 'd-flex flex-wrap align-items-center gap-1';
 
             const toggle = document.createElement('button');
             toggle.type = 'button';
@@ -689,14 +691,15 @@ async function loadStalkerDevices(userId) {
             pinInput.type = 'password';
             pinInput.inputMode = 'numeric';
             pinInput.pattern = '[0-9]{4,8}';
+            pinInput.required = true;
             pinInput.maxLength = 8;
             pinInput.autocomplete = 'new-password';
             pinInput.className = 'form-control form-control-sm';
-            pinInput.style.width = '7rem';
+            pinInput.style.width = '10rem';
             pinInput.placeholder = t('stalkerParentalPinOptional');
             pinInput.setAttribute('aria-label', t('stalkerParentalPin'));
             setPin.onclick = async () => {
-                if (!pinInput.value) return;
+                if (!pinInput.reportValidity()) return;
                 try {
                     await fetchJSON(`/api/users/${userId}/stalker-devices/${device.id}`, {
                         method: 'PUT',
@@ -753,19 +756,27 @@ async function loadStalkerDevices(userId) {
     }
 }
 
+function renderUserProfile(u) {
+    const notes = u.notes ? ` - <em>${escapeHtml(u.notes)}</em>` : '';
+    document.getElementById('selected-user-label').innerHTML = `${escapeHtml(u.username)} (id=${u.id})${notes}`;
+    renderXtreamCredentials(u);
+    const admin = !!currentUser?.is_admin;
+    const enabled = admin && !!u.hdhr_enabled && !!u.hdhr_token;
+    document.getElementById('hdhr-enabled-section').classList.toggle('d-none', !enabled);
+    document.getElementById('hdhr-disabled-section').classList.toggle('d-none', !admin || enabled);
+    document.getElementById('hdhr-contact-admin').classList.toggle('d-none', admin);
+    document.getElementById('hdhr-url').value = enabled ? `${window.location.origin}/hdhr/${u.hdhr_token}` : '';
+}
+
 function renderUserDetails(u) {
     if (selectedUserId !== u.id) {
-        globalSelectedChannels.clear();
+        resetShareSelection();
+        document.getElementById('provider-list').innerHTML = '';
         updateChannelProviderSelect([]);
     }
     selectedUser = u;
     selectedUserId = u.id;
-    const label = document.getElementById('selected-user-label');
-    let notesDisplay = '';
-    if (u.notes) {
-        notesDisplay = ` - <em>${escapeHtml(u.notes)}</em>`;
-    }
-    if (label) label.innerHTML = `${escapeHtml(u.username)} (id=${u.id})${notesDisplay}`;
+    renderUserProfile(u);
 
     const emptyState = document.getElementById('user-details-empty');
     if (emptyState) emptyState.classList.add('d-none');
@@ -819,37 +830,20 @@ function renderUserDetails(u) {
         shareBtn.onclick = openShareModal;
     }
 
-    renderXtreamCredentials(u);
-
-    // Update HDHomeRun Tab
-    const hdhrEnabledSection = document.getElementById('hdhr-enabled-section');
-    const hdhrDisabledSection = document.getElementById('hdhr-disabled-section');
-    const hdhrUrlInput = document.getElementById('hdhr-url');
-
-    if (hdhrEnabledSection && hdhrDisabledSection) {
-        if (u.hdhr_enabled) {
-            hdhrEnabledSection.classList.remove('d-none');
-            hdhrDisabledSection.classList.add('d-none');
-            const protocol = window.location.protocol;
-            const host = window.location.host;
-            // u.hdhr_token is returned by GET /api/users
-            if (hdhrUrlInput) hdhrUrlInput.value = `${protocol}//${host}/hdhr/${u.hdhr_token}`;
-        } else {
-            hdhrEnabledSection.classList.add('d-none');
-            hdhrDisabledSection.classList.remove('d-none');
-            if (hdhrUrlInput) hdhrUrlInput.value = '';
-        }
-    }
-
     const stalkerTab = document.getElementById('tab-stalker-item');
     const canManageStalker = !!(currentUser && currentUser.is_admin);
     if (stalkerTab) stalkerTab.classList.toggle('d-none', !canManageStalker);
+    // Bootstrap's arrow keys skip disabled tabs, but can activate a hidden tab.
+    const stalkerButton = document.getElementById('tab-stalker-btn');
+    stalkerButton.disabled = !canManageStalker;
+    if (!canManageStalker && stalkerButton.classList.contains('active')) {
+        bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-channels-btn')).show();
+    }
     const stalkerPortalUrl = document.getElementById('stalker-portal-url');
     if (stalkerPortalUrl) stalkerPortalUrl.value = `${window.location.origin}/stalker_portal/c/`;
     if (canManageStalker) loadStalkerDevices(u.id);
 
     loadUserCategories();
-    loadProviders(u.id); // Refresh providers
     loadUserBackups();
 
     // Update provider form user select if not editing
@@ -857,6 +851,9 @@ function renderUserDetails(u) {
     if (provForm && !provForm.provider_id.value) {
         if(provForm.user_id) provForm.user_id.value = u.id;
     }
+    return loadProviders(u.id).catch(error => {
+        if (selectedUser === u) showToast(error.message, 'danger');
+    });
 }
 
 document.getElementById('stalker-device-form').addEventListener('submit', async event => {
@@ -914,7 +911,7 @@ async function loadUsers() {
     
     if (selectedUserId === u.id) {
         li.classList.add('active');
-        renderXtreamCredentials(u);
+        renderUserProfile(u);
     }
 
     const span = document.createElement('span');
@@ -933,10 +930,16 @@ async function loadUsers() {
     span.innerHTML = `${escapeHtml(u.username)} (id=${u.id})${displayExpiry}${displayNotes}`;
     span.className = 'flex-grow-1 py-1 text-break';
     span.style.cursor = 'pointer';
-    makeAccessible(span, () => {
+    makeAccessible(span, async () => {
       document.querySelectorAll('#user-list .list-group-item').forEach(el => el.classList.remove('active'));
       li.classList.add('active');
-      renderUserDetails(u);
+      // The provider card above the editor changes height when its rows arrive.
+      await renderUserDetails(u);
+      if (selectedUser === u && !document.getElementById('view-dashboard').classList.contains('d-none')
+          && window.matchMedia('(max-width: 991.98px)').matches) {
+        document.querySelector('#user-tabs .active')?.focus({preventScroll: true});
+        document.getElementById('user-editor').scrollIntoView();
+      }
     });
     
     const btnGroup = document.createElement('div');
@@ -992,6 +995,7 @@ async function loadUsers() {
 
         // Clear state if deleted user was selected
         if (selectedUserId === u.id) {
+            resetShareSelection();
             selectedUser = null;
             selectedUserId = null;
             selectedCategoryId = null;
@@ -1073,7 +1077,7 @@ function updateCopyUserSelect(users) {
 }
 
 function showEditUserModal(user) {
-  const modal = new bootstrap.Modal(document.getElementById('edit-user-modal'));
+  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('edit-user-modal'));
   document.getElementById('edit-user-id').value = user.id;
   document.getElementById('edit-user-username').value = user.username;
   document.getElementById('edit-user-password').value = '';
@@ -1158,6 +1162,7 @@ async function loadProviders(filterUserId = null) {
   if (requestGeneration !== sessionGeneration || !currentUser) return;
   if (!currentUser.is_admin) await refreshCurrentUserPermissions();
   if (requestGeneration !== sessionGeneration || !currentUser) return;
+  if (filterUserId !== null && filterUserId !== selectedUserId) return;
 
   const canViewProviders = currentUser.is_admin || Number(currentUser.provider_access) === 1;
 
@@ -1240,7 +1245,7 @@ async function loadProviders(filterUserId = null) {
     }
 
     const row = document.createElement('div');
-    row.className = 'd-flex justify-content-between align-items-center';
+    row.className = 'd-flex flex-wrap justify-content-between align-items-center gap-2 text-break';
     row.innerHTML = `<div><strong>${escapeHtml(p.name)}</strong> <small>(${escapeHtml(p.url)})</small>${ownerInfo}${expiryInfo}${epgInfo}</div>`;
     
     const btnGroup = document.createElement('div');
@@ -1281,7 +1286,7 @@ async function loadProviders(filterUserId = null) {
         configBtn.innerHTML = '<i class="bi bi-gear" aria-hidden="true"></i>';
         configBtn.title = t('syncConfig');
         configBtn.setAttribute('aria-label', t('syncConfig'));
-        configBtn.onclick = () => showSyncConfigModal(p.id);
+        configBtn.onclick = () => showSyncDialog(p.id, 'config');
         btnGroup.appendChild(configBtn);
 
         const logsBtn = document.createElement('button');
@@ -1289,7 +1294,7 @@ async function loadProviders(filterUserId = null) {
         logsBtn.innerHTML = '<i class="bi bi-bar-chart-fill" aria-hidden="true"></i>';
         logsBtn.title = t('syncLogs');
         logsBtn.setAttribute('aria-label', t('syncLogs'));
-        logsBtn.onclick = () => showSyncLogs(p.id);
+        logsBtn.onclick = () => showSyncDialog(p.id, 'logs');
         btnGroup.appendChild(logsBtn);
     }
     
@@ -1340,6 +1345,7 @@ function updateChannelProviderSelect(providers) {
 }
 
 function prepareEditProvider(p) {
+  document.getElementById('add-provider-modalLabel').textContent = t('editProvider');
   const form = document.getElementById('provider-form');
   form.provider_id.value = p.id;
   form.name.value = p.name;
@@ -1374,17 +1380,18 @@ function prepareEditProvider(p) {
 
   // Show Modal
   const modalEl = document.getElementById('add-provider-modal');
-  const modal = new bootstrap.Modal(modalEl);
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
   modal.show();
 }
 
 function showAddProviderModal() {
-    const modal = new bootstrap.Modal(document.getElementById('add-provider-modal'));
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('add-provider-modal'));
     resetProviderForm();
     modal.show();
 }
 
 function resetProviderForm() {
+  document.getElementById('add-provider-modalLabel').textContent = t('addProvider');
   const form = document.getElementById('provider-form');
   form.reset();
   form.provider_id.value = '';
@@ -1676,10 +1683,14 @@ function initCategorySortable() {
 }
 
 // === Provider Category Import ===
-let providerCategories = [];
+let providerCategoryRequest = 0;
 
 function clearAdminSensitiveState() {
   resetClientLogs();
+  renderSystemInfo();
+  document.getElementById('active-stream-count').textContent = '—';
+  document.getElementById('stats-streams').textContent = '—';
+  document.getElementById('reset-stats-btn').disabled = true;
   for (const id of ['security-logs-tbody', 'client-logs-tbody', 'blocked-ip-list', 'whitelisted-ip-list',
     'active-streams-tbody', 'top-channels-tbody', 'epg-sources-list', 'available-epg-sources-list', 'user-list', 'export-user-select', 'copy-user-select']) {
     const element = document.getElementById(id);
@@ -1705,7 +1716,6 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     globalStatsInterval = null;
     selectedUser = null;
     selectedUserId = null;
-    currentSyncConfig = null;
     availableEpgSources = [];
     editingShareToken = null;
     globalSelectedChannels.clear();
@@ -1731,6 +1741,9 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     document.querySelectorAll('.modal.show').forEach(element => bootstrap.Modal.getInstance(element)?.hide());
     userCategoryChannelsData = [];
     userChannelSearch = '';
+    document.getElementById('user-channel-search').value = '';
+    document.getElementById('user-channel-search-clear').classList.add('d-none');
+    document.getElementById('show-available').checked = true;
     selectedCategoryId = null;
     epgMappingChannels = [];
     availableEpgChannels = [];
@@ -1742,7 +1755,7 @@ function clearSessionSensitiveState({preserveUserState = false} = {}) {
     channelPage = 1;
     channelSearch = '';
     channelTotal = 0;
-    providerCategories = [];
+    providerCategoryRequest++;
   }
 
   const section = document.getElementById('provider-section');
@@ -1860,25 +1873,29 @@ async function loadProviderCategories() {
   const modalEl = document.getElementById('importCategoryModal');
   const list = document.getElementById('provider-categories-list');
   list.innerHTML = `<li class="list-group-item text-muted">${t('loadingCategories')}</li>`;
+  updateSelectedCount();
+  document.getElementById('category-import-empty').classList.add('d-none');
+  const request = ++providerCategoryRequest;
   const requestGeneration = sessionGeneration;
+  const isCurrent = () => request === providerCategoryRequest && requestGeneration === sessionGeneration &&
+    currentUser && select.value === providerId;
   
   if (!modalEl.classList.contains('show')) {
-      const modal = new bootstrap.Modal(modalEl);
+      const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
       modal.show();
   }
 
   try {
     const categories = await fetchJSON(`/api/providers/${providerId}/categories?type=${type}`);
-    if (requestGeneration !== sessionGeneration || !currentUser || select.value !== providerId) return;
+    if (!isCurrent()) return;
     if (!currentUser.is_admin) await refreshCurrentUserPermissions();
-    if (requestGeneration !== sessionGeneration || !currentUser || select.value !== providerId) return;
-    providerCategories = categories;
-    renderProviderCategories();
+    if (!isCurrent()) return;
+    renderProviderCategories(categories);
   } catch (e) {
+    if (!isCurrent()) return;
     console.error(' Error:', e);
     if (e.message === 'Access denied') {
       select.value = '';
-      providerCategories = [];
       list.innerHTML = `<li class="list-group-item text-muted">${t('pleaseSelectProvider')}</li>`;
       try { await loadProviders(selectedUserId); } catch {}
       return;
@@ -1887,29 +1904,30 @@ async function loadProviderCategories() {
   }
 }
 
-function renderProviderCategories() {
+function filterProviderCategories() {
+  const search = document.getElementById('category-import-search').value.trim().toLowerCase();
+  const choices = document.querySelectorAll('.cat-checkbox');
+  let matches = 0;
+  choices.forEach(cb => {
+    const match = cb.dataset.name.toLowerCase().includes(search);
+    cb.closest('li').classList.toggle('d-none', !match);
+    if (match) matches++;
+  });
+  const empty = document.getElementById('category-import-empty');
+  empty.classList.toggle('d-none', !choices.length || matches > 0);
+  empty.textContent = t('noResults', {search});
+}
+
+function renderProviderCategories(providerCategories) {
   const list = document.getElementById('provider-categories-list');
-  const searchInput = document.getElementById('category-import-search');
-  const search = searchInput.value.toLowerCase().trim();
-  
   list.innerHTML = '';
-  updateSelectedCount();
   
   if (!providerCategories || providerCategories.length === 0) {
     list.innerHTML = `<li class="list-group-item text-muted">${t('noCategoriesFound')}</li>`;
     return;
   }
 
-  const filtered = search 
-    ? providerCategories.filter(cat => cat.category_name.toLowerCase().includes(search))
-    : providerCategories;
-
-  if (filtered.length === 0) {
-    list.innerHTML = `<li class="list-group-item text-muted">${t('noResults', {search: escapeHtml(search)})}</li>`;
-    return;
-  }
-
-  filtered.forEach(cat => {
+  providerCategories.forEach(cat => {
     const li = document.createElement('li');
     li.className = 'list-group-item d-flex align-items-center';
     
@@ -1931,7 +1949,7 @@ function renderProviderCategories() {
     contentDiv.className = 'flex-grow-1';
     
     const row = document.createElement('div');
-    row.className = 'd-flex justify-content-between align-items-center';
+    row.className = 'd-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 text-break';
     
     const info = document.createElement('div');
     const catNameDisplay = cat.is_adult ? `<i class="bi bi-explicit text-danger me-1" aria-hidden="true" title="${t('adult')}"></i> ${escapeHtml(cat.category_name)}` : escapeHtml(cat.category_name);
@@ -1942,7 +1960,8 @@ function renderProviderCategories() {
     row.appendChild(info);
     
     const btnGroup = document.createElement('div');
-    
+    btnGroup.className = 'd-flex flex-wrap gap-1';
+
     const importBtn = document.createElement('button');
     importBtn.className = 'btn btn-sm btn-primary me-1';
     importBtn.innerHTML = `<i class="bi bi-box-arrow-in-down" aria-hidden="true"></i> ${t('importCategoryOnly')}`;
@@ -1969,6 +1988,7 @@ function renderProviderCategories() {
     li.appendChild(contentDiv);
     list.appendChild(li);
   });
+  filterProviderCategories();
 }
 
 function updateSelectedCount() {
@@ -2194,6 +2214,7 @@ function renderProviderChannels(channels) {
     
     if (ch.logo) {
       const img = document.createElement('img');
+      img.loading = 'lazy';
       img.src = getProxiedUrl(ch.logo);
       img.alt = ch.name; // Accessible alt text
       img.style.width = '20px';
@@ -2324,9 +2345,6 @@ function renderUserCategoryChannels() {
     checkbox.className = 'form-check-input user-chan-check';
     checkbox.value = ch.user_channel_id;
     checkbox.setAttribute('aria-label', displayName);
-    if (globalSelectedChannels.has(ch.user_channel_id)) {
-        checkbox.checked = true;
-    }
     checkbox.onclick = (e) => {
         e.stopPropagation();
         const val = Number(checkbox.value);
@@ -2386,6 +2404,7 @@ function renderUserCategoryChannels() {
     
     if (ch.logo) {
       const img = document.createElement('img');
+      img.loading = 'lazy';
       img.src = getProxiedUrl(ch.logo);
       img.alt = displayName; // Accessible alt text
       img.style.width = '20px';
@@ -2441,6 +2460,7 @@ function renderUserCategoryChannels() {
   const count = list.children.length;
   const assignedHeader = document.getElementById('assigned-channels-header');
   if (assignedHeader) assignedHeader.textContent = t('assigned', {count});
+  updateChanBulkDeleteBtn();
   initChannelSortable(channelIds);
   if (!count) {
     const message = channelIds.length ? t('noResults', {search: escapeHtml(userChannelSearch)}) : t('noChannels');
@@ -2647,37 +2667,16 @@ document.getElementById('user-channel-search').addEventListener('input', debounc
 }, 200));
 
 // === Sync Configuration Management ===
-let currentSyncConfig = null;
+let syncDialogRequest = 0;
 
-async function loadSyncConfig(providerId, userId) {
-  const requestGeneration = sessionGeneration;
-  try {
-    const config = await fetchJSON(`/api/sync-configs/${providerId}/${userId}`);
-    if (requestGeneration !== sessionGeneration || !currentUser) return null;
-    currentSyncConfig = config;
-    return config;
-  } catch (e) {
-    console.error('Failed to load sync config:', e);
-    return null;
-  }
-}
-
-async function showSyncConfigModal(providerId) {
-  const requestGeneration = sessionGeneration;
-  if (!selectedUserId) {
-    alert(t('pleaseSelectUserFirst'));
-    return;
-  }
-  
-  const config = await loadSyncConfig(providerId, selectedUserId);
-  if (requestGeneration !== sessionGeneration || !currentUser) return;
-  
+function showSyncConfigModal(providerId, userId, config) {
   const modal = document.getElementById('sync-config-modal');
   const form = document.getElementById('sync-config-form');
-  
+  form.dataset.configId = config?.id ?? '';
+
   // Set form values
   document.getElementById('sync-provider-id').value = providerId;
-  document.getElementById('sync-user-id').value = selectedUserId;
+  document.getElementById('sync-user-id').value = userId;
   document.getElementById('sync-enabled').checked = config ? config.enabled : true;
   document.getElementById('sync-interval').value = config ? config.sync_interval : 'daily';
   document.getElementById('sync-auto-categories').checked = config ? config.auto_add_categories : true;
@@ -2694,72 +2693,67 @@ async function showSyncConfigModal(providerId) {
     lastSyncInfo.classList.add('d-none');
   }
   
-  const bsModal = new bootstrap.Modal(modal);
-  bsModal.show();
+  bootstrap.Modal.getOrCreateInstance(modal).show();
 }
 
 async function saveSyncConfig(e) {
   e.preventDefault();
   const form = e.target;
-  
-  const providerId = Number(form['sync-provider-id'].value);
+  const request = syncDialogRequest;
+  const generation = sessionGeneration;
+  const configId = form.dataset.configId;
   const userId = Number(form['sync-user-id'].value);
-  const enabled = form['sync-enabled'].checked;
-  const syncInterval = form['sync-interval'].value;
-  const autoCategories = form['sync-auto-categories'].checked;
-  const autoChannels = form['sync-auto-channels'].checked;
-  const syncSeriesEpisodes = form['sync-series-episodes'].checked;
+  if (userId !== selectedUserId || !currentUser?.is_admin) return;
+  const body = {
+    enabled: form['sync-enabled'].checked,
+    sync_interval: form['sync-interval'].value,
+    auto_add_categories: form['sync-auto-categories'].checked,
+    auto_add_channels: form['sync-auto-channels'].checked,
+    sync_series_episodes: form['sync-series-episodes'].checked
+  };
+  if (!configId) {
+    body.provider_id = Number(form['sync-provider-id'].value);
+    body.user_id = userId;
+  }
 
+  const submit = form.querySelector('button[type="submit"]');
+  setLoadingState(submit, true, 'saving');
   try {
-    const config = await loadSyncConfig(providerId, userId);
-
-    if (config) {
-      // Update existing
-      await fetchJSON(`/api/sync-configs/${config.id}`, {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          enabled,
-          sync_interval: syncInterval,
-          auto_add_categories: autoCategories,
-          auto_add_channels: autoChannels,
-          sync_series_episodes: syncSeriesEpisodes
-        })
-      });
-    } else {
-      // Create new
-      await fetchJSON('/api/sync-configs', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          provider_id: providerId,
-          user_id: userId,
-          enabled,
-          sync_interval: syncInterval,
-          auto_add_categories: autoCategories,
-          auto_add_channels: autoChannels,
-          sync_series_episodes: syncSeriesEpisodes
-        })
-      });
-    }
-    
+    await fetchJSON(configId ? `/api/sync-configs/${configId}` : '/api/sync-configs', {
+      method: configId ? 'PUT' : 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    if (generation !== sessionGeneration || request !== syncDialogRequest) return;
     showToast(t('syncConfigSaved'), 'success');
     bootstrap.Modal.getInstance(document.getElementById('sync-config-modal')).hide();
   } catch (e) {
-    showToast(e.message, 'danger');
+    if (generation === sessionGeneration && request === syncDialogRequest) showToast(e.message, 'danger');
+  } finally {
+    setLoadingState(submit, false);
   }
 }
 
-async function showSyncLogs(providerId) {
+async function showSyncDialog(providerId, type) {
+  const request = ++syncDialogRequest;
   const requestGeneration = sessionGeneration;
-  if (!selectedUserId) {
+  const userId = selectedUserId;
+  if (!userId) {
     alert(t('pleaseSelectUserFirst'));
     return;
   }
-  
+  const isCurrent = () => request === syncDialogRequest && requestGeneration === sessionGeneration &&
+    currentUser?.is_admin && userId === selectedUserId && !document.getElementById('view-dashboard').classList.contains('d-none') &&
+    !document.querySelector('.modal.show');
   try {
-    const logs = await fetchJSON(`/api/sync-logs?provider_id=${providerId}&user_id=${selectedUserId}&limit=20`);
-    if (requestGeneration !== sessionGeneration || !currentUser) return;
+    if (type === 'config') {
+      const config = await fetchJSON(`/api/sync-configs/${providerId}/${userId}`);
+      if (isCurrent()) showSyncConfigModal(providerId, userId, config);
+      return;
+    }
+
+    const logs = await fetchJSON(`/api/sync-logs?provider_id=${providerId}&user_id=${userId}&limit=20`);
+    if (!isCurrent()) return;
     
     const tbody = document.getElementById('sync-logs-tbody');
     tbody.innerHTML = '';
@@ -2776,21 +2770,20 @@ async function showSyncLogs(providerId) {
         
         // Escape upstream error text before rendering the log markup.
         tr.innerHTML = `
-          <td>${escapeHtml(date.toLocaleString())}</td>
-          <td><span class="badge bg-${statusClass}${statusText}">${escapeHtml(log.status)}</span></td>
-          <td>${Number(log.channels_added) || 0}</td>
-          <td>${Number(log.channels_updated) || 0}</td>
-          <td>${Number(log.categories_added) || 0}</td>
-          <td>${escapeHtml(log.error_message || '-')}</td>
+          <td data-label="${escapeHtml(t('time'))}">${escapeHtml(date.toLocaleString())}</td>
+          <td data-label="${escapeHtml(t('status'))}"><span class="badge bg-${statusClass}${statusText}">${escapeHtml(log.status)}</span></td>
+          <td data-label="${escapeHtml(t('added'))}">${Number(log.channels_added) || 0}</td>
+          <td data-label="${escapeHtml(t('updated'))}">${Number(log.channels_updated) || 0}</td>
+          <td data-label="${escapeHtml(t('categories'))}">${Number(log.categories_added) || 0}</td>
+          <td data-label="${escapeHtml(t('error'))}">${escapeHtml(log.error_message || '-')}</td>
         `;
         tbody.appendChild(tr);
       });
     }
     
-    const modal = new bootstrap.Modal(document.getElementById('sync-logs-modal'));
-    modal.show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('sync-logs-modal')).show();
   } catch (e) {
-    alert(t('errorPrefix') + ' ' + e.message);
+    if (isCurrent()) showToast(e.message, 'danger');
   }
 }
 
@@ -2820,7 +2813,7 @@ async function loadEpgSources() {
     
     sources.forEach(source => {
       const li = document.createElement('li');
-      li.className = 'list-group-item d-flex justify-content-between align-items-center';
+      li.className = 'list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2 text-break';
       
       const isProvider = typeof source.id === 'string' && source.id.startsWith('provider_');
       const lastUpdate = source.last_update ? new Date(source.last_update * 1000).toLocaleString() : t('never');
@@ -2909,7 +2902,7 @@ async function loadEpgSources() {
 }
 
 async function showEditEpgSourceModal(source) {
-  const modal = new bootstrap.Modal(document.getElementById('edit-epg-source-modal'));
+  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('edit-epg-source-modal'));
   document.getElementById('edit-epg-source-id').value = source.id;
   document.getElementById('edit-epg-source-name').value = source.name;
   document.getElementById('edit-epg-source-url').value = source.url;
@@ -2944,7 +2937,7 @@ async function editEpgSource(e) {
 }
 
 async function showAddEpgSourceModal() {
-  const modal = new bootstrap.Modal(document.getElementById('add-epg-source-modal'));
+  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('add-epg-source-modal'));
   document.getElementById('add-epg-source-form').reset();
   modal.show();
 }
@@ -2976,7 +2969,7 @@ async function addEpgSource(e) {
 
 async function showBrowseEpgSourcesModal() {
   const requestGeneration = sessionGeneration;
-  const modal = new bootstrap.Modal(document.getElementById('browse-epg-sources-modal'));
+  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('browse-epg-sources-modal'));
   modal.show();
   
   const list = document.getElementById('available-epg-sources-list');
@@ -3009,7 +3002,7 @@ function renderAvailableEpgSources() {
   
   filtered.forEach(source => {
     const li = document.createElement('li');
-    li.className = 'list-group-item d-flex justify-content-between align-items-center';
+    li.className = 'list-group-item d-flex justify-content-between align-items-center gap-2 text-break';
     
     const info = document.createElement('div');
     info.innerHTML = `
@@ -3018,7 +3011,7 @@ function renderAvailableEpgSources() {
     `;
     
     const addBtn = document.createElement('button');
-    addBtn.className = 'btn btn-sm btn-primary';
+    addBtn.className = 'btn btn-sm btn-primary flex-shrink-0';
     addBtn.textContent = t('add');
     addBtn.onclick = async () => {
       try {
@@ -3256,7 +3249,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   
   const catSearch = document.getElementById('category-import-search');
   if (catSearch) {
-    catSearch.addEventListener('input', renderProviderCategories);
+    catSearch.addEventListener('input', filterProviderCategories);
   }
 
   document.querySelectorAll('.import-type-radio').forEach(el => {
@@ -3318,7 +3311,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnSelectAll = document.getElementById('cat-select-all');
   if (btnSelectAll) {
       btnSelectAll.addEventListener('click', () => {
-          document.querySelectorAll('.cat-checkbox').forEach(cb => cb.checked = true);
+          document.querySelectorAll('#provider-categories-list li:not(.d-none) .cat-checkbox').forEach(cb => cb.checked = true);
           updateSelectedCount();
       });
   }
@@ -3485,7 +3478,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (chanSelectAll) {
     chanSelectAll.addEventListener('change', (e) => {
       document.querySelectorAll('.user-chan-check').forEach(cb => {
-          cb.checked = e.target.checked;
           const val = Number(cb.value);
           if (e.target.checked) globalSelectedChannels.add(val);
           else globalSelectedChannels.delete(val);
@@ -3632,9 +3624,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       changePasswordForm.addEventListener('submit', handleChangePassword);
   }
 
-  // Check authentication on page load
-  checkAuthentication();
-
   // Init Headers
   const availHeader = document.getElementById('available-channels-header');
   if (availHeader) availHeader.textContent = t('available', {count: 0});
@@ -3692,6 +3681,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.addEventListener('click', (e) => {
     // 1. switchView links
     const viewBtn = e.target.closest('[data-view]');
+    if (viewBtn || e.target.closest('[data-action="action-logout"]')) {
+        bootstrap.Collapse.getInstance(document.getElementById('navbarNav'))?.hide();
+    }
     if (viewBtn) {
         e.preventDefault();
         switchView(viewBtn.dataset.view);
@@ -3740,8 +3732,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'action-clear-security-logs': clearSecurityLogs,
         'action-clear-client-logs': clearClientLogs,
         'action-prune-picons': prunePiconCache,
-        'action-disable-otp': disableOtp,
-        'action-verify-otp': verifyAndEnableOtp
+        'action-disable-otp': disableOtp
     };
 
     const actionBtn = e.target.closest('[data-action]');
@@ -3767,6 +3758,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  document.addEventListener('show.bs.modal', event => {
+    const opener = document.activeElement;
+    event.target.addEventListener('hidden.bs.modal', () => {
+      for (const button of event.target.querySelectorAll('[data-toggle-password]')) {
+        const id = button.dataset.togglePassword;
+        if (document.getElementById(id).type === 'text') togglePasswordVisibility(id, button);
+      }
+      if (!document.querySelector('.modal.show')) opener?.focus({preventScroll: true});
+    }, {once: true});
+  });
+
   // Global Modal Autofocus
   document.addEventListener('shown.bs.modal', function (event) {
     const modal = event.target;
@@ -3782,28 +3784,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // The login dialog can open synchronously, so register modal focus first.
+  checkAuthentication();
   console.log(' IPTV-Manager loaded with i18n & local assets');
 });
 
 // === View Management ===
 let statsInterval = null;
 let globalStatsInterval = null;
+let statisticsRequest = null;
 
-async function updateDashboardCounters() {
-    const requestGeneration = sessionGeneration;
-    // Only update if statistics tab is NOT active (to avoid double fetching)
-    if (document.getElementById('view-statistics') && !document.getElementById('view-statistics').classList.contains('d-none')) {
-        return;
-    }
-
-    if (!currentUser || !currentUser.is_admin) return;
-
-    try {
-        const data = await fetchJSON('/api/statistics');
-        if (requestGeneration !== sessionGeneration || !currentUser?.is_admin) return;
-        updateStatsCounters('streams', data.active_streams.length);
-    } catch(e) {
-        console.error('Failed to update dashboard counters', e);
+function updateDashboardCounters() {
+    if (!statisticsRequest && !document.getElementById('view-dashboard').classList.contains('d-none')) {
+        return loadStatistics(true);
     }
 }
 
@@ -3817,14 +3810,16 @@ function switchView(viewName) {
   document.getElementById('view-import-export').classList.add('d-none');
   document.getElementById('view-ai').classList.add('d-none');
 
-  // Stop stats interval if running
+  // Discard the previous view's snapshot, even if its response arrives late.
+  statisticsRequest?.abort();
+  statisticsRequest = null;
   if (statsInterval) {
       clearInterval(statsInterval);
       statsInterval = null;
   }
 
   // Update nav active state
-  document.querySelectorAll('.nav-link').forEach(el => {
+  document.querySelectorAll('#navbarNav [data-view]').forEach(el => {
     el.classList.remove('active');
     el.removeAttribute('aria-current');
   });
@@ -3848,8 +3843,15 @@ function switchView(viewName) {
     document.getElementById('view-statistics').classList.remove('d-none');
     document.getElementById('nav-statistics').classList.add('active');
     document.getElementById('nav-statistics').setAttribute('aria-current', 'page');
+    renderSystemInfo();
+    document.getElementById('active-stream-count').textContent = '—';
+    document.getElementById('reset-stats-btn').disabled = true;
+    renderLoadingTable('active-streams-tbody', 5);
+    renderLoadingTable('top-channels-tbody', 4);
     loadStatistics();
-    statsInterval = setInterval(loadStatistics, 5000);
+    statsInterval = setInterval(() => {
+      if (!statisticsRequest) loadStatistics();
+    }, 5000);
   } else if (viewName === 'security') {
     document.getElementById('view-security').classList.remove('d-none');
     document.getElementById('nav-security').classList.add('active');
@@ -4203,173 +4205,153 @@ async function prunePiconCache() {
     }
 }
 
-function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+function formatBytes(bytes, rate = false) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+    const i = Math.min(sizes.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
+    return `${Number((bytes / 1024 ** i).toFixed(2))} ${sizes[i]}${rate ? '/s' : ''}`;
 }
 
-async function loadStatistics() {
+function renderSystemInfo({ cpu, memory, hdd, bandwidth } = {}) {
+    const percent = value => value != null && Number.isFinite(Number(value)) ? `${value}%` : '—';
+    const usage = info => info?.total ? `${formatBytes(info.used)} / ${formatBytes(info.total)}` : '—';
+    document.getElementById('sys-cpu').textContent = percent(cpu?.utilization);
+    document.getElementById('sys-cpu-cores').textContent = cpu?.cores ?? '—';
+    document.getElementById('sys-mem').textContent = percent(memory?.utilization);
+    document.getElementById('sys-mem-detail').textContent = usage(memory);
+    document.getElementById('sys-hdd').textContent = percent(hdd?.utilization);
+    document.getElementById('sys-hdd-detail').textContent = usage(hdd);
+    document.getElementById('sys-net-rx').textContent = formatBytes(bandwidth?.rx_sec, true);
+    document.getElementById('sys-net-tx').textContent = formatBytes(bandwidth?.tx_sec, true);
+    document.getElementById('sys-net-rx-total').textContent = formatBytes(bandwidth?.rx_total);
+    document.getElementById('sys-net-tx-total').textContent = formatBytes(bandwidth?.tx_total);
+}
+
+function statisticsChannel(row, logo, key, icons) {
+    if (!logo) return;
+    let image = icons.get(key);
+    if (!image || (image.complete && !image.naturalWidth)) {
+        const url = getProxiedUrl(logo);
+        if (!url) return;
+        image = document.createElement('img');
+        image.loading = 'lazy';
+        image.alt = '';
+        image.width = 20;
+        image.className = 'me-1';
+        image.dataset.onError = 'hide';
+        if (key) image.dataset.logoKey = key;
+        image.src = url;
+    }
+    row.querySelector('span').prepend(image);
+}
+
+async function loadStatistics(countersOnly = false) {
   if (!currentUser?.is_admin) return;
   const requestGeneration = sessionGeneration;
+  statisticsRequest?.abort();
+  const request = new AbortController();
+  statisticsRequest = request;
+  const isCurrent = () => !request.signal.aborted && requestGeneration === sessionGeneration && currentUser?.is_admin;
+  const activeTbody = document.getElementById('active-streams-tbody');
+  const topTbody = document.getElementById('top-channels-tbody');
+  const resetBtn = document.getElementById('reset-stats-btn');
+  const badge = document.getElementById('active-stream-count');
+  const message = (cols, text) => `<tr><td colspan="${cols}" class="text-center text-muted">${escapeHtml(text)}</td></tr>`;
   try {
-    const data = await fetchJSON('/api/statistics');
-    if (requestGeneration !== sessionGeneration || !currentUser?.is_admin) return;
+    const data = await fetchJSON('/api/statistics', { signal: request.signal });
+    if (!isCurrent()) return;
     updateStatsCounters('streams', data.active_streams.length);
+    if (countersOnly) return;
+    renderSystemInfo(data.system_info ?? {});
 
-    // System Information
-    if (data.system_info) {
-        const sys = data.system_info;
-
-        // CPU
-        const cpuEl = document.getElementById('sys-cpu');
-        const cpuCoresEl = document.getElementById('sys-cpu-cores');
-        if (cpuEl) cpuEl.textContent = `${sys.cpu.utilization}%`;
-        if (cpuCoresEl) cpuCoresEl.textContent = sys.cpu.cores;
-
-        // Memory
-        const memEl = document.getElementById('sys-mem');
-        const memDetailEl = document.getElementById('sys-mem-detail');
-        if (memEl) memEl.textContent = `${sys.memory.utilization}%`;
-        if (memDetailEl) {
-            const usedStr = formatBytes(sys.memory.used);
-            const totalStr = formatBytes(sys.memory.total);
-            memDetailEl.textContent = `${usedStr} / ${totalStr}`;
-        }
-
-        // HDD
-        const hddEl = document.getElementById('sys-hdd');
-        const hddDetailEl = document.getElementById('sys-hdd-detail');
-        if (hddEl) hddEl.textContent = `${sys.hdd.utilization}%`;
-        if (hddDetailEl) {
-            const usedHddStr = formatBytes(sys.hdd.used);
-            const totalHddStr = formatBytes(sys.hdd.total);
-            hddDetailEl.textContent = `${usedHddStr} / ${totalHddStr}`;
-        }
-
-        // Network
-        const netRxEl = document.getElementById('sys-net-rx');
-        const netTxEl = document.getElementById('sys-net-tx');
-        const netRxTotalEl = document.getElementById('sys-net-rx-total');
-        const netTxTotalEl = document.getElementById('sys-net-tx-total');
-        if (netRxEl) netRxEl.textContent = `${formatBytes(sys.bandwidth.rx_sec)}/s`;
-        if (netTxEl) netTxEl.textContent = `${formatBytes(sys.bandwidth.tx_sec)}/s`;
-        if (netRxTotalEl) netRxTotalEl.textContent = formatBytes(sys.bandwidth.rx_total);
-        if (netTxTotalEl) netTxTotalEl.textContent = formatBytes(sys.bandwidth.tx_total);
+    // Fresh grants have new URLs on every poll. Reuse the images in this view until the row disappears.
+    const icons = new Map(Array.from(document.querySelectorAll('#view-statistics img[data-logo-key]'),
+        image => [image.dataset.logoKey, image]));
+    const focusedId = document.activeElement?.dataset?.streamId;
+    badge.textContent = data.active_streams.length;
+    activeTbody.innerHTML = data.active_streams.length ? '' : message(5, t('noActiveStreams'));
+    for (const s of data.active_streams) {
+        const tr = document.createElement('tr');
+        const actionLabel = escapeHtml(t('terminateStream'));
+        tr.innerHTML = `
+            <td data-label="${escapeHtml(t('username'))}">${escapeHtml(s.username)}</td>
+            <td data-label="${escapeHtml(t('channelName'))}"><span>${escapeHtml(s.channel_name)}</span></td>
+            <td data-label="${escapeHtml(t('duration'))}"><span class="text-nowrap">${formatDuration(s.duration)}</span></td>
+            <td data-label="${escapeHtml(t('ip'))}">${escapeHtml(s.ip || '—')}</td>
+            <td>
+              <button class="btn btn-sm btn-outline-danger text-light border border-danger text-nowrap terminate-stream-btn" data-stream-id="${escapeHtml(s.id)}"
+                aria-label="${actionLabel} – ${escapeHtml(s.username)} – ${escapeHtml(s.channel_name)}">
+                ${actionLabel}
+              </button>
+            </td>
+        `;
+        statisticsChannel(tr, s.logo, 'stream:' + s.id, icons);
+        activeTbody.appendChild(tr);
+        if (focusedId && focusedId === String(s.id)) tr.querySelector('button').focus({ preventScroll: true });
     }
 
-    // Active Streams
-    const activeTbody = document.getElementById('active-streams-tbody');
-    const badge = document.getElementById('active-stream-count');
-    if(badge) badge.textContent = data.active_streams.length;
-
-    activeTbody.innerHTML = '';
-    if (data.active_streams.length === 0) {
-        activeTbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">${t('noResults', {search: ''})}</td></tr>`;
-    } else {
-        data.active_streams.forEach(s => {
-            const tr = document.createElement('tr');
-            let logoHtml = '';
-            if (s.logo) {
-                logoHtml = `<img src="${escapeHtml(getProxiedUrl(s.logo))}" alt="Logo" width="20" class="me-1" data-on-error="hide">`;
-            }
-            const actionLabel = t('terminateStream');
-            tr.innerHTML = `
-                <td>${escapeHtml(s.username)}</td>
-                <td>${logoHtml}${escapeHtml(s.channel_name)}</td>
-                <td>${formatDuration(s.duration)}</td>
-                <td>${escapeHtml(s.ip || '-')}</td>
-                <td>
-                  <button class="btn btn-sm btn-outline-danger terminate-stream-btn" data-stream-id="${escapeHtml(s.id)}" title="${escapeHtml(actionLabel)}">
-                    ${escapeHtml(actionLabel)}
-                  </button>
-                </td>
-            `;
-            activeTbody.appendChild(tr);
-        });
-    }
-
-    // Top Channels
-    const topTbody = document.getElementById('top-channels-tbody');
-    topTbody.innerHTML = '';
-
-    if (data.top_channels.length === 0) {
-        topTbody.innerHTML = `<tr><td colspan="4" class="text-center text-muted">${t('noResults', {search: ''})}</td></tr>`;
-    } else {
-        data.top_channels.forEach((ch, idx) => {
-            const tr = document.createElement('tr');
-            const lastDate = ch.last_viewed ? new Date(ch.last_viewed * 1000).toLocaleString() : '-';
-
-            const tdIndex = document.createElement('td');
-            tdIndex.textContent = idx + 1;
-
-            const tdName = document.createElement('td');
-            if (ch.logo) {
-                const img = document.createElement('img');
-                img.src = getProxiedUrl(ch.logo);
-                img.alt = ch.name;
-                img.width = 20;
-                img.className = 'me-1';
-                img.dataset.onError = 'hide'; // Handled by global listener
-                tdName.appendChild(img);
-            }
-            const nameSpan = document.createElement('span');
-            nameSpan.textContent = ch.name;
-            nameSpan.title = ch.name;
-            tdName.appendChild(nameSpan);
-
-            const tdViews = document.createElement('td');
-            tdViews.textContent = ch.views;
-
-            const tdDate = document.createElement('td');
-            tdDate.textContent = lastDate;
-
-            tr.appendChild(tdIndex);
-            tr.appendChild(tdName);
-            tr.appendChild(tdViews);
-            tr.appendChild(tdDate);
-
-            topTbody.appendChild(tr);
-        });
-    }
+    topTbody.innerHTML = data.top_channels.length ? '' : message(4, t('noChannelViews'));
+    resetBtn.disabled = !data.top_channels.length || !!resetBtn.dataset.originalText;
+    data.top_channels.forEach((ch, idx) => {
+        const tr = document.createElement('tr');
+        const lastDate = ch.last_viewed ? new Date(ch.last_viewed * 1000).toLocaleString() : '—';
+        tr.innerHTML = `
+            <td data-label="#">${idx + 1}</td>
+            <td data-label="${escapeHtml(t('channelName'))}"><span>${escapeHtml(ch.name)}</span></td>
+            <td data-label="${escapeHtml(t('streamCount'))}">${escapeHtml(ch.views)}</td>
+            <td data-label="${escapeHtml(t('lastViewed'))}">${escapeHtml(lastDate)}</td>
+        `;
+        statisticsChannel(tr, ch.logo, ch.channel_id && 'channel:' + ch.channel_id, icons);
+        topTbody.appendChild(tr);
+    });
   } catch(e) {
+    if (!isCurrent()) return;
+    updateStatsCounters('streams', '—');
+    if (!countersOnly) {
+        renderSystemInfo();
+        badge.textContent = '—';
+        resetBtn.disabled = true;
+        activeTbody.innerHTML = message(5, t('loadingError'));
+        topTbody.innerHTML = message(4, t('loadingError'));
+    }
     console.error('Stats error:', e);
+  } finally {
+    if (statisticsRequest === request) statisticsRequest = null;
   }
 }
 
 async function terminateActiveStream(streamId) {
-    if (!streamId) return;
-    if (!confirm(t('confirmTerminateStream'))) return;
-
+    if (!currentUser?.is_admin || !streamId || !confirm(t('confirmTerminateStream'))) return;
+    const generation = sessionGeneration;
     try {
         await fetchJSON(`/api/statistics/streams/${encodeURIComponent(streamId)}/terminate`, { method: 'POST' });
-        await loadStatistics();
+        if (generation === sessionGeneration) await loadStatistics(!statsInterval);
     } catch (e) {
-        alert(`${t('errorPrefix')} ${e.message}`);
+        if (generation === sessionGeneration && currentUser?.is_admin) alert(`${t('errorPrefix')} ${e.message}`);
     }
 }
 
 async function resetStatistics() {
-    if (!confirm(t('confirmResetStats') || 'Reset all statistics?')) return;
-
     const btn = document.getElementById('reset-stats-btn');
-    if(btn) setLoadingState(btn, true, 'resetting');
-
+    if (!currentUser?.is_admin || btn.disabled || !confirm(t('confirmResetStats'))) return;
+    const generation = sessionGeneration;
+    setLoadingState(btn, true, 'resetting');
     try {
         await fetchJSON('/api/statistics/reset', { method: 'POST' });
-        loadStatistics();
-        showToast(t('statsResetSuccess') || 'Statistics reset successfully', 'success');
+        if (generation !== sessionGeneration || !currentUser?.is_admin) return;
+        document.getElementById('top-channels-tbody').innerHTML = '';
+        loadStatistics(!statsInterval);
+        showToast(t('statsResetSuccess'), 'success');
     } catch(e) {
-        alert(t('errorPrefix') + ' ' + e.message);
+        if (generation === sessionGeneration && currentUser?.is_admin) alert(t('errorPrefix') + ' ' + e.message);
     } finally {
-        if(btn) setLoadingState(btn, false);
+        setLoadingState(btn, false);
+        btn.disabled = !document.querySelector('#top-channels-tbody td[data-label]');
     }
 }
 
 function formatDuration(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '—';
     if (!sec) return `0${t('time_s')}`;
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
@@ -4682,7 +4664,7 @@ function renderEpgMappingChannels() {
       <td class="d-none d-md-table-cell">${idx + 1}</td>
       <td class="text-break">
         <div class="d-flex align-items-center">
-          ${ch.logo ? `<img src="${escapeHtml(getProxiedUrl(ch.logo))}" alt="${safeName}" width="24" height="24" class="me-2 flex-shrink-0" data-on-error="hide">` : ''}
+          ${ch.logo ? `<img loading="lazy" src="${escapeHtml(getProxiedUrl(ch.logo))}" alt="${safeName}" width="24" height="24" class="me-2 flex-shrink-0" data-on-error="hide">` : ''}
           <span title="${safeName}">${safeName}</span>
         </div>
       </td>
@@ -4901,11 +4883,12 @@ let currentMappingChannelId = null;
 
 function showEpgSelectionModal(channelId) {
   currentMappingChannelId = channelId;
-  const modal = new bootstrap.Modal(document.getElementById('epg-select-modal'));
+  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('epg-select-modal'));
 
   // Reset search
-  document.getElementById('epg-select-search').value = '';
-  filterEpgSelectionList();
+  const search = document.getElementById('epg-select-search');
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
 
   // Load suggestions
   loadEpgSuggestions(channelId);
@@ -4960,11 +4943,11 @@ async function loadEpgSuggestions(channelId) {
             <br>
             <small class="text-muted">${safeId}</small>
           </div>
-          ${sug.epgChannel.logo ? `<img src="${escapeHtml(getProxiedUrl(sug.epgChannel.logo))}" alt="${safeName}" height="30" data-on-error="hide">` : ''}
+          ${sug.epgChannel.logo ? `<img loading="lazy" src="${escapeHtml(getProxiedUrl(sug.epgChannel.logo))}" alt="${safeName}" height="30" data-on-error="hide">` : ''}
         </div>
       `;
 
-      li.onclick = () => selectEpgMapping(sug.epgChannel.id);
+      makeAccessible(li, () => selectEpgMapping(sug.epgChannel.id));
       list.appendChild(li);
     });
 
@@ -5016,11 +4999,11 @@ function filterEpgSelectionList() {
           <strong>${safeName}</strong> ${safeSource} <br>
           <small class="text-muted">${safeId}</small>
         </div>
-        ${epg.logo ? `<img src="${escapeHtml(getProxiedUrl(epg.logo))}" alt="${safeName}" height="30" data-on-error="hide">` : ''}
+        ${epg.logo ? `<img loading="lazy" src="${escapeHtml(getProxiedUrl(epg.logo))}" alt="${safeName}" height="30" data-on-error="hide">` : ''}
       </div>
     `;
 
-    li.onclick = () => selectEpgMapping(epg.id);
+    makeAccessible(li, () => selectEpgMapping(epg.id));
     list.appendChild(li);
   });
 }
@@ -5057,9 +5040,12 @@ async function handleUnmap(channelId) {
 
 // Authentication Functions
 function showLoginModal() {
+  document.getElementById('change-password-success').classList.add('d-none');
+  document.getElementById('login-error').classList.add('d-none');
+  document.getElementById('login-otp-group').classList.add('d-none');
   const modal = document.getElementById('login-modal');
   if (modal) {
-    const bsModal = new bootstrap.Modal(modal);
+    const bsModal = bootstrap.Modal.getOrCreateInstance(modal);
     bsModal.show();
   }
 }
@@ -5088,7 +5074,6 @@ async function checkAuthentication() {
     // Apply role-based UI
     if (currentUser.force_password_change) {
         showChangePasswordModal();
-        alert(t('force_password_change') || 'You must change your password immediately.');
         // Do NOT show main UI
         return true;
     }
@@ -5192,6 +5177,7 @@ async function handleLogin(event) {
   const loginBtn = document.getElementById('login-btn');
   const errorDiv = document.getElementById('login-error');
   const otpGroup = document.getElementById('login-otp-group');
+  document.getElementById('change-password-success').classList.add('d-none');
   
   if (!username || !password) {
     errorDiv.textContent = t('missing_credentials');
@@ -5237,7 +5223,6 @@ async function handleLogin(event) {
 
     if (currentUser.force_password_change) {
         showChangePasswordModal();
-        alert(t('force_password_change') || 'You must change your password immediately.');
         return;
     }
 
@@ -5330,35 +5315,44 @@ async function showMyDevices() {
 
 // === OTP Functions ===
 async function showOtpModal() {
-    const requestGeneration = sessionGeneration;
-    const modal = new bootstrap.Modal(document.getElementById('otp-modal'));
-    modal.show();
-
-    // Reset UI
+    const otpModal = document.getElementById('otp-modal');
+    const modal = bootstrap.Modal.getOrCreateInstance(otpModal);
+    const qr = document.getElementById('otp-qr-code');
+    const request = new AbortController();
+    otpModal.addEventListener('hidden.bs.modal', () => {
+        request.abort();
+        qr.removeAttribute('src');
+        qr.classList.add('d-none');
+        delete otpModal.dataset.secret;
+        document.getElementById('otp-secret-text').textContent = '';
+        document.getElementById('otp-verify-input').value = '';
+    }, {once: true});
     document.getElementById('otp-setup-step-1').classList.add('d-none');
     document.getElementById('otp-status-active').classList.add('d-none');
-    document.getElementById('otp-verify-input').value = '';
 
     if (currentUser && currentUser.otp_enabled) {
         document.getElementById('otp-status-active').classList.remove('d-none');
+        modal.show();
     } else {
         document.getElementById('otp-setup-step-1').classList.remove('d-none');
+        modal.show();
         // Generate new secret
         try {
-            const res = await fetchJSON('/api/auth/otp/generate', { method: 'POST' });
-            if (requestGeneration !== sessionGeneration || !currentUser) return;
-            const img = document.getElementById('otp-qr-code');
-            img.src = res.qrCodeUrl;
-            img.classList.remove('d-none');
+            const res = await fetchJSON('/api/auth/otp/generate', { method: 'POST', signal: request.signal });
+            if (request.signal.aborted || !currentUser) return;
+            qr.src = res.qrCodeUrl;
+            qr.classList.remove('d-none');
             document.getElementById('otp-secret-text').textContent = `Secret: ${res.secret}`;
-            document.getElementById('otp-modal').dataset.secret = res.secret;
+            otpModal.dataset.secret = res.secret;
         } catch(e) {
-            alert(t('errorPrefix') + ' ' + e.message);
+            if (!request.signal.aborted) alert(t('errorPrefix') + ' ' + e.message);
         }
     }
 }
 
-async function verifyAndEnableOtp() {
+document.getElementById('otp-verify-form').addEventListener('submit', verifyAndEnableOtp);
+async function verifyAndEnableOtp(event) {
+    event.preventDefault();
     const token = document.getElementById('otp-verify-input').value;
     const secret = document.getElementById('otp-modal').dataset.secret;
 
@@ -5450,9 +5444,21 @@ function showChangePasswordModal() {
     document.getElementById('new-password').value = '';
     document.getElementById('confirm-password').value = '';
     document.getElementById('change-password-error').classList.add('d-none');
-    document.getElementById('change-password-success').classList.add('d-none');
+    const mandatory = !!currentUser?.force_password_change;
+    document.getElementById('mandatory-password-notice').classList.toggle('d-none', !mandatory);
+    if (mandatory) {
+      const generation = sessionGeneration;
+      modal.addEventListener('hidden.bs.modal', () => {
+        // A successful change already ended this session.
+        if (generation !== sessionGeneration) return;
+        clearSessionSensitiveState();
+        currentUser = null;
+        removeToken();
+        showLoginModal();
+      }, {once: true});
+    }
     
-    const bsModal = new bootstrap.Modal(modal);
+    const bsModal = bootstrap.Modal.getOrCreateInstance(modal);
     bsModal.show();
   }
 }
@@ -5466,11 +5472,7 @@ async function handleChangePassword(event) {
   const confirmPassword = document.getElementById('confirm-password').value;
   const changePasswordBtn = document.getElementById('change-password-btn');
   const errorDiv = document.getElementById('change-password-error');
-  const successDiv = document.getElementById('change-password-success');
-  
-  // Hide previous messages
   errorDiv.classList.add('d-none');
-  successDiv.classList.add('d-none');
   
   // Validate passwords match
   if (newPassword !== confirmPassword) {
@@ -5509,33 +5511,12 @@ async function handleChangePassword(event) {
       throw new Error(data.error || 'change_password_failed');
     }
     
-    // Success
-    successDiv.textContent = t('password_changed_successfully');
-    successDiv.classList.remove('d-none');
-    
-    // Clear form
-    document.getElementById('old-password').value = '';
-    document.getElementById('new-password').value = '';
-    document.getElementById('confirm-password').value = '';
-    
-    // Close modal after 2 seconds
-    setTimeout(() => {
-      if (requestGeneration !== sessionGeneration || !currentUser) return;
-      const modal = bootstrap.Modal.getInstance(document.getElementById('change-password-modal'));
-      if (modal) modal.hide();
-
-      // If this was forced, now we can show the UI
-      if (currentUser && currentUser.force_password_change) {
-          currentUser.force_password_change = false; // Optimistic update
-          applyPermissions();
-          document.getElementById('main-navbar').classList.remove('d-none');
-          document.getElementById('main-content').classList.remove('d-none');
-          loadUsers();
-          loadProviders();
-          loadEpgSources();
-      }
-    }, 2000);
-    
+    // Changing the password invalidates this token, including on first login.
+    clearSessionSensitiveState();
+    currentUser = null;
+    removeToken();
+    showLoginModal();
+    document.getElementById('change-password-success').classList.remove('d-none');
   } catch (error) {
     errorDiv.textContent = t(error.message) || t('change_password_failed');
     errorDiv.classList.remove('d-none');
@@ -5546,6 +5527,15 @@ async function handleChangePassword(event) {
 
 function updateChanBulkDeleteBtn() {
     const count = globalSelectedChannels.size;
+    const visible = document.querySelectorAll('.user-chan-check');
+    let checked = 0;
+    for (const checkbox of visible) {
+        checkbox.checked = globalSelectedChannels.has(Number(checkbox.value));
+        if (checkbox.checked) checked++;
+    }
+    const all = document.getElementById('chan-select-all-toggle');
+    all.checked = checked > 0 && checked === visible.length;
+    all.indeterminate = checked > 0 && checked < visible.length;
     const btn = document.getElementById('chan-bulk-delete-btn');
     const shareBtn = document.getElementById('chan-bulk-share-btn');
 
@@ -5619,52 +5609,46 @@ function openShareModal() {
         return;
     }
 
-    const modal = new bootstrap.Modal(document.getElementById('share-modal'));
-    const cancelBtn = document.getElementById('cancel-share-edit-btn');
-
-    // Set UI state based on editing mode
-    if (!editingShareToken) {
-        document.getElementById('share-form').reset();
-        const btn = document.getElementById('create-share-btn');
-        if (btn) btn.textContent = t('createLink') || 'Create Link';
-        if (cancelBtn) cancelBtn.classList.add('d-none');
-    } else {
-        const btn = document.getElementById('create-share-btn');
-        if (btn) btn.textContent = t('updateShare') || 'Update Link';
-        if (cancelBtn) {
-            cancelBtn.classList.remove('d-none');
-            cancelBtn.onclick = cancelEditShare;
-        }
-    }
-
-    const selectedCount = globalSelectedChannels.size;
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('share-modal'));
+    const editing = !!editingShareToken;
+    if (!editing) document.getElementById('share-form').reset();
+    document.getElementById('share-modalLabel').textContent = t(editing ? 'updateShare' : 'createShareLink');
+    document.getElementById('cancel-share-edit-btn').classList.toggle('d-none', !editing);
+    document.getElementById('change-share-channels-btn').classList.toggle('d-none', !editing);
     document.getElementById('share-result').classList.add('d-none');
-    document.getElementById('share-channel-count').textContent = `${selectedCount} channels`;
-    document.getElementById('create-share-btn').classList.remove('d-none');
-
+    document.getElementById('share-channel-count').value = globalSelectedChannels.size;
+    const submit = document.getElementById('create-share-btn');
+    submit.textContent = t(editing ? 'updateShare' : 'createLink');
+    submit.classList.remove('d-none');
     modal.show();
 }
 
-// Add event listener for create button if not exists
-const createShareBtn = document.getElementById('create-share-btn');
-if (createShareBtn) {
-    createShareBtn.addEventListener('click', createShare);
-}
+document.getElementById('change-share-channels-btn').onclick = () => {
+    bootstrap.Modal.getInstance(document.getElementById('share-modal')).hide();
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-channels-btn')).show();
+    document.getElementById('show-assigned').checked = true;
+    const target = selectedCategoryId ? document.getElementById('assigned-channels')
+        : document.querySelector('#category-list .editor-item-name') || document.getElementById('cat-filter-live');
+    target.scrollIntoView({block: 'center'});
+    (target.querySelector('.user-chan-check') || target).focus({preventScroll: true});
+};
 
-// Add event listener for banner cancel button
-const bannerCancelBtn = document.getElementById('banner-cancel-edit-btn');
-if (bannerCancelBtn) {
-    bannerCancelBtn.addEventListener('click', cancelEditShare);
-}
+document.getElementById('cancel-share-edit-btn').onclick = cancelEditShare;
+document.getElementById('banner-cancel-edit-btn').onclick = cancelEditShare;
+document.getElementById('share-form').addEventListener('submit', createShare);
 
-async function createShare() {
-    // Use the current global selection
+async function createShare(event) {
+    event.preventDefault();
     const selected = Array.from(globalSelectedChannels);
+    const user = selectedUser;
+    const token = editingShareToken;
     const name = document.getElementById('share-name').value.trim();
     const start = document.getElementById('share-start-time').value;
     const end = document.getElementById('share-end-time').value;
     const btn = document.getElementById('create-share-btn');
 
+    if (btn.disabled || btn.classList.contains('d-none')) return;
+    if (!selected.length) return alert(t('noSelection'));
     if (!name) {
         alert(t('shareNameRequired') || 'Name is required');
         return;
@@ -5693,11 +5677,10 @@ async function createShare() {
                 body: JSON.stringify(body)
             });
 
-            // Success - Reset state (which closes modal)
+            if (user !== selectedUser || token !== editingShareToken) return;
+            const stillOpen = document.getElementById('share-modal').classList.contains('show');
             cancelEditShare();
-
-            // Re-open shares list
-            setTimeout(showSharesList, 500);
+            if (stillOpen) showSharesList();
 
         } else {
              res = await fetchJSON('/api/shares', {
@@ -5706,16 +5689,14 @@ async function createShare() {
                 body: JSON.stringify(body)
             });
 
-            document.getElementById('share-link-output').value = res.link;
-            if (res.short_link) {
-                document.getElementById('share-link-output').value = res.short_link;
-            }
+            if (user !== selectedUser || token !== editingShareToken) return;
+            document.getElementById('share-link-output').value = res.short_link || res.link;
             document.getElementById('share-result').classList.remove('d-none');
             btn.classList.add('d-none');
 
-            // Clear selection on success
             globalSelectedChannels.clear();
             updateChanBulkDeleteBtn();
+            document.querySelector('#share-result button').focus();
         }
 
     } catch(e) {
@@ -5726,13 +5707,14 @@ async function createShare() {
 }
 
 async function showSharesList() {
-    const modal = new bootstrap.Modal(document.getElementById('shares-list-modal'));
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('shares-list-modal'));
     modal.show();
     loadSharesList();
 }
 
 async function loadSharesList() {
     const requestGeneration = sessionGeneration;
+    const userId = selectedUserId;
     const tbody = document.getElementById('shares-list-tbody');
     tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">${t('loading')}</td></tr>`;
 
@@ -5741,26 +5723,26 @@ async function loadSharesList() {
         if (selectedUserId) url += `?user_id=${selectedUserId}`;
 
         const shares = await fetchJSON(url);
-        if (requestGeneration !== sessionGeneration || !currentUser) return;
+        if (requestGeneration !== sessionGeneration || userId !== selectedUserId || !currentUser) return;
         tbody.innerHTML = '';
 
         if (shares.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">${t('noResults', {search: ''})}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">${t('noShares')}</td></tr>`;
             return;
         }
 
         shares.forEach(s => {
             const tr = document.createElement('tr');
-            const startStr = s.start_time ? new Date(s.start_time * 1000).toLocaleString() : 'Now';
-            const endStr = s.end_time ? new Date(s.end_time * 1000).toLocaleString() : 'Never';
+            const startStr = s.start_time ? new Date(s.start_time * 1000).toLocaleString() : t('epgNow');
+            const endStr = s.end_time ? new Date(s.end_time * 1000).toLocaleString() : t('never');
 
             tr.innerHTML = `
-                <td>${escapeHtml(s.name || '-')}</td>
-                <td>${escapeHtml(String(s.channel_count))}</td>
-                <td>${escapeHtml(startStr)}<br>↓<br>${escapeHtml(endStr)}</td>
+                <td data-label="${escapeHtml(t('name'))}">${escapeHtml(s.name || '-')}</td>
+                <td data-label="${escapeHtml(t('channels'))}">${escapeHtml(String(s.channel_count))}</td>
+                <td data-label="${escapeHtml(t('validity'))}">${escapeHtml(startStr)} → ${escapeHtml(endStr)}</td>
                 <td>
-                    <div class="input-group input-group-sm" style="max-width: 200px;">
-                       <input class="form-control" value="${escapeHtml(s.short_link || s.link)}" readonly>
+                    <div class="input-group input-group-sm">
+                       <input class="form-control" aria-label="${t('link')}" value="${escapeHtml(s.short_link || s.link)}" readonly>
                        <button class="btn btn-outline-secondary" data-copy-text="${escapeHtml(s.short_link || s.link)}" title="${t('copyToClipboardAction')}" aria-label="${t('copyToClipboardAction')}"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                     </div>
                 </td>
@@ -5773,7 +5755,7 @@ async function loadSharesList() {
         });
 
     } catch(e) {
-        if (requestGeneration !== sessionGeneration) return;
+        if (requestGeneration !== sessionGeneration || userId !== selectedUserId) return;
         tbody.innerHTML = `<tr><td colspan="5" class="text-center text-danger">${escapeHtml(e.message)}</td></tr>`;
     }
 }
@@ -5783,7 +5765,7 @@ window.editShare = function(s) {
     globalSelectedChannels.clear();
     try {
         const channels = JSON.parse(s.channels || '[]');
-        channels.forEach(id => globalSelectedChannels.add(id));
+        channels.forEach(id => globalSelectedChannels.add(Number(id)));
     } catch(e) {}
 
     // Fill form
@@ -5818,44 +5800,33 @@ window.editShare = function(s) {
         if (nameSpan) nameSpan.textContent = s.name || 'Untitled';
     }
 
-    // Update Main Share Button
-    const shareBtn = document.getElementById('chan-bulk-share-btn');
-    if (shareBtn) {
-        shareBtn.classList.remove('d-none');
-    }
-
-    updateChanBulkDeleteBtn(); // To refresh button visibility/text based on populated channels
-    loadUserCategoryChannels(); // Refresh checkmarks if we are in view
-
-    // Open share modal to show metadata
+    updateChanBulkDeleteBtn();
     openShareModal();
 };
 
-function cancelEditShare() {
+function resetShareSelection() {
     editingShareToken = null;
     globalSelectedChannels.clear();
-
-    // Hide Banner
-    const banner = document.getElementById('editing-share-banner');
-    if (banner) banner.classList.add('d-none');
-
-    // Reset Share Button
-    const shareBtn = document.getElementById('chan-bulk-share-btn');
-    if (shareBtn) shareBtn.textContent = t('share');
-
-    // Close Share Modal if open
-    const modalEl = document.getElementById('share-modal');
-    const modal = bootstrap.Modal.getInstance(modalEl);
-    if (modal) modal.hide();
-
+    document.getElementById('editing-share-banner').classList.add('d-none');
+    document.getElementById('editing-share-name-display').textContent = '';
+    document.getElementById('share-form').reset();
+    document.getElementById('shares-list-tbody').replaceChildren();
     updateChanBulkDeleteBtn();
-    loadUserCategoryChannels(); // Refresh checkmarks
+}
+
+function cancelEditShare() {
+    bootstrap.Modal.getInstance(document.getElementById('share-modal'))?.hide();
+    resetShareSelection();
 }
 
 window.deleteShare = async function(token) {
     if (!confirm(t('confirmDeleteShare'))) return;
     try {
+        const user = selectedUser;
         await fetchJSON(`/api/shares/${token}`, {method: 'DELETE'});
+        if (user !== selectedUser) return;
+        if (token === editingShareToken) resetShareSelection();
+        document.getElementById('shares-list-modal').focus({preventScroll: true});
         loadSharesList();
     } catch(e) {
         alert(e.message);
@@ -5867,10 +5838,12 @@ async function loadUserBackups() {
     if (!selectedUserId) return;
     const tbody = document.getElementById('backups-tbody');
     if (!tbody) return;
+    const userId = selectedUserId;
+    tbody.replaceChildren();
 
     try {
-        const backups = await fetchJSON(`/api/users/${selectedUserId}/backups`);
-        if (requestGeneration !== sessionGeneration || !currentUser) return;
+        const backups = await fetchJSON(`/api/users/${userId}/backups`);
+        if (requestGeneration !== sessionGeneration || userId !== selectedUserId || !currentUser) return;
         tbody.innerHTML = '';
 
         if (backups.length === 0) {
@@ -5881,10 +5854,10 @@ async function loadUserBackups() {
                 const dateStr = new Date(backup.timestamp).toLocaleString();
 
                 tr.innerHTML = `
-                    <td>${escapeHtml(backup.name)}</td>
-                    <td>${dateStr}</td>
-                    <td>${backup.category_count}</td>
-                    <td>${backup.channel_count}</td>
+                    <td data-label="${escapeHtml(t('name'))}">${escapeHtml(backup.name)}</td>
+                    <td data-label="${escapeHtml(t('date'))}">${dateStr}</td>
+                    <td data-label="${escapeHtml(t('categories'))}">${backup.category_count}</td>
+                    <td data-label="${escapeHtml(t('channels'))}">${backup.channel_count}</td>
                     <td class="text-end">
                         <button class="btn btn-sm btn-outline-success ms-1 btn-restore-backup" data-id="${backup.id}" data-name="${escapeHtml(backup.name)}" data-i18n-title="restore"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> ${t('restore')}</button>
                         <button class="btn btn-sm btn-outline-danger ms-1 btn-delete-backup" data-id="${backup.id}" data-name="${escapeHtml(backup.name)}" data-i18n-title="delete"><i class="bi bi-trash" aria-hidden="true"></i> ${t('delete')}</button>
@@ -5917,7 +5890,7 @@ async function loadUserBackups() {
         });
 
     } catch (e) {
-        if (requestGeneration !== sessionGeneration) return;
+        if (requestGeneration !== sessionGeneration || userId !== selectedUserId) return;
         tbody.innerHTML = `<tr><td colspan="5" class="text-center text-danger">${t('errorPrefix')} ${escapeHtml(e.message)}</td></tr>`;
         showToast(t('errorPrefix') + ' ' + e.message, 'danger');
     }

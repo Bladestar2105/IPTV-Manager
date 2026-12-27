@@ -9,6 +9,7 @@ it('shares independent rate limits across workers and keeps them after a worker 
   const dir = mkdtempSync(join(tmpdir(), 'iptv-rate-limit-cluster-'));
   const script = join(dir, 'cluster.mjs');
   const security = new URL('../../src/middleware/security.js', import.meta.url).href;
+  const errors = new URL('../../src/middleware/errorHandler.js', import.meta.url).href;
   const express = import.meta.resolve('express');
   writeFileSync(script, `
     import cluster from 'node:cluster';
@@ -16,6 +17,7 @@ it('shares independent rate limits across workers and keeps them after a worker 
     import { createServer } from 'node:http';
     import express from ${JSON.stringify(express)};
     import * as security from ${JSON.stringify(security)};
+    import { errorHandler } from ${JSON.stringify(errors)};
 
     async function startWorker() {
       const worker = cluster.fork();
@@ -37,7 +39,23 @@ it('shares independent rate limits across workers and keeps them after a worker 
         const [first, second] = await Promise.all([startWorker(), startWorker()]);
         if (first.port === second.port) throw new Error('Workers must listen on distinct ports');
         const results = {};
-        for (const scope of ['auth', 'api', 'client-logs']) {
+        // Delay one increment reply past the store's one-second IPC deadline.
+        let deliverLateReply;
+        const send = first.worker.send.bind(first.worker);
+        first.worker.send = (message, ...args) => {
+          if (message.prefix === 'api' && message.result?.totalHits === 1) {
+            first.worker.send = send;
+            deliverLateReply = () => send(message, ...args);
+            return true;
+          }
+          return send(message, ...args);
+        };
+        const slow = await fetch('http://127.0.0.1:' + first.port + '/api');
+        results.timeout = [slow.status, slow.headers.get('retry-after')];
+        await slow.text();
+        deliverLateReply();
+        results.api = [await status(second, 'api'), await status(first, 'api')];
+        for (const scope of ['auth', 'client-logs']) {
           results[scope] = [await status(first, scope), await status(second, scope), await status(second, scope)];
         }
         const exited = once(second.worker, 'exit');
@@ -54,6 +72,7 @@ it('shares independent rate limits across workers and keeps them after a worker 
       app.get('/auth', security.authLimiter, success);
       app.get('/api', security.apiLimiter, success);
       app.get('/client-logs', security.clientLogLimiter, success);
+      app.use(errorHandler);
       const server = createServer(app).listen({ host: '127.0.0.1', port: 0, exclusive: true });
       await once(server, 'listening');
       process.send({ type: 'ready', port: server.address().port });
@@ -77,7 +96,8 @@ it('shares independent rate limits across workers and keeps them after a worker 
     const result = stdout.split('\n').find(line => line.startsWith('LIMIT_RESULTS '));
     expect(JSON.parse(result.slice('LIMIT_RESULTS '.length))).toEqual({
       auth: [200, 200, 429],
-      api: [200, 200, 429],
+      timeout: [503, '1'],
+      api: [200, 429],
       'client-logs': [200, 200, 429],
       restarted: 429,
     });

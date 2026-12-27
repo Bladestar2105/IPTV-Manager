@@ -44,10 +44,22 @@ export function startClusterRateLimits() {
   new ClusterMemoryStorePrimary().init();
 }
 
+class ClusterRateLimitStore extends ClusterMemoryStoreWorker {
+  async increment(key) {
+    try {
+      return await super.increment(key);
+    } catch (error) {
+      // The primary may have counted the request even if its reply timed out.
+      error.type = 'rate-limit.store-unavailable';
+      throw error;
+    }
+  }
+}
+
 function buildSafeRateLimiter(prefix, config) {
   return rateLimit({
     ...config,
-    store: cluster.isWorker ? new ClusterMemoryStoreWorker({ prefix }) : undefined,
+    store: cluster.isWorker ? new ClusterRateLimitStore({ prefix }) : undefined,
     // Normalize IPs so IPv4-mapped IPv6 (e.g. ::ffff:1.2.3.4) cannot bypass limits.
     keyGenerator: (req) => ipKeyGenerator(cleanIp(req.ip) || req.ip || 'unknown'),
     validate: { trustProxy: false }

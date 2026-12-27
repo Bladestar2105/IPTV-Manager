@@ -55,12 +55,18 @@ export function authenticateToken(req, res, next) {
           return res.status(403).json({ error: 'Access denied from your region' });
       }
 
+      const forcePasswordChange = !!(user.is_admin && dbUser.force_password_change);
+      if (forcePasswordChange && !['/verify-token', '/change-password'].includes(req.route?.path)) {
+        return res.status(403).json({ error: 'force_password_change' });
+      }
+
       // Update req.user with fresh data
       req.user = {
         id: dbUser.id,
         username: dbUser.username,
         is_active: dbUser.is_active,
         is_admin: !!user.is_admin,
+        ...(forcePasswordChange ? { force_password_change: true } : {}),
         provider_access: dbUser.provider_access ? 1 : 0,
         otp_enabled: !!dbUser.otp_enabled,
         ...(dbUser.otp_enabled && dbUser.otp_secret && user.otp_tag === otpSessionTag(dbUser.otp_secret)

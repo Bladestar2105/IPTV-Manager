@@ -26,7 +26,7 @@ function editor() {
     document: { getElementById: get, createElement: element, querySelector: () => null, body: { contains: () => true } },
     Sortable: { create: (_, options) => ({ ...options, destroy() {} }) },
     t: key => key, alert: vi.fn(), console: { log() {}, error() {}, warn() {} },
-    fetchJSON: vi.fn(), setTimeout: fn => fn(), selectedCategoryId: 5, selectedUserId: 3,
+    fetchJSON: vi.fn(), updateChanBulkDeleteBtn: vi.fn(), setTimeout: fn => fn(), selectedCategoryId: 5, selectedUserId: 3,
     sessionGeneration: 1, currentUser: { is_admin: true }, globalSelectedChannels: new Set(),
     channelSortable: null, categorySortable: null, userChannelSearch: '', channelPage: 1,
     channelLimit: 50, channelSearch: '', channelTotal: 0, providerChannelRequest: 0, userChannelRequest: 0

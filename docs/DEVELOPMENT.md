@@ -328,6 +328,12 @@ days. Opening the player discards old path keys that could contain credentials.
 On browsers without a decoded byte counter a successful retry may be needed
 again next time.
 
+For unprotected live HLS on iOS, the Web Player uses the bundled Hls.js when
+supported. Native Safari can stop when a refreshed playlist gives the same
+segment a new proxy URL. Older iOS browsers without this support still use
+native playback. Hls.js disables AirPlay during ManagedMediaSource playback.
+The player restores remote playback when leaving Hls.js.
+
 Run `node scripts/playwright_audio_smoke.mjs` with Playwright Chromium, ffprobe
 and FFmpeg with libx264, MPEG-2, AAC, AC-3 and E-AC-3 encoders. It generates
 media on loopback and uses an isolated Manager. Two browser contexts exercise

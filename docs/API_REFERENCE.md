@@ -16,6 +16,13 @@ stream, share, and HDHomeRun endpoints use their own token or credential checks.
 - `POST /api/change-password`
 - `POST /api/player/token`
 
+For a newly provisioned administrator, both login and verification report
+`user.force_password_change`. While it is true, the Manager only accepts
+that session for token verification and password change. Other protected
+Manager routes return HTTP 403 with `force_password_change`. Reusing the
+initial password returns HTTP 400 with `initial_password_reused` and leaves
+the restriction in place. Sign in again after a successful password change.
+
 `POST /api/player/token` returns a temporary playback token and sets the
 matching `player_session` cookie for six hours. The browser needs both.
 The cookie has `HttpOnly` and `SameSite=Strict`. The `Secure` attribute
@@ -805,6 +812,15 @@ user-facing mapping has its own `user_channels` assignment.
 - `POST /api/statistics/streams/:streamId/terminate`
 - `POST /api/statistics/reset`
 
+Statistics endpoints require an administrator. A missing system measurement
+is returned as `null`. The top channels count recorded views, not unique
+viewers. Activity on a channel within 60 seconds of its previous activity
+extends the same view. Reset clears only channel view history. It leaves
+active sessions and network counters intact. `top_channels[].channel_id`
+identifies the provider channel across refreshes. Network totals measure
+traffic since the reporting worker first sampled the current interface.
+They restart on interface changes and counter resets.
+
 Terminating a foreign stream waits for its owner's acknowledgement. An
 unreachable owner keeps its slot and returns HTTP 503. After an operator has
 confirmed that the entire old instance and its child playback processes have
@@ -1329,6 +1345,19 @@ session revocation, and connection limits remain in force. Device management is
 admin-only. A hardware-specific MAG portal UI is not included.
 
 ## HDHomeRun Emulation
+
+Use the complete per-user base URL `/hdhr/:token`. The path token must be
+the current HDHomeRun token of an enabled, active and unexpired account.
+Additional username/password credentials or a conflicting query token are
+rejected. Saving a disabled account revokes its device URL. Enabling it again
+issues a new one. [SSDP is opt-in](CONFIGURATION.md#hdhomerun-discovery).
+
+The lineup contains visible, authorized live channels in category and channel
+order with custom names. Play the supplied `URL` directly. `GuideNumber` is
+the display position, while `/auto/v:channelId` expects the assigned user
+channel ID. There is no hardware scan. Discovery advertises the account
+connection limit (up to 255 tuners, or 3 for unlimited accounts). Provider
+limits can further restrict simultaneous playback.
 
 - `GET /hdhr/:token/discover.json`
 - `GET /hdhr/:token/device.xml`
